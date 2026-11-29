@@ -80,23 +80,61 @@ button:disabled{opacity:.5;cursor:wait}
 .modal .note{font-size:13px;color:var(--mut);margin:8px 0 0}
 .modal a{color:var(--y)}
 .row{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
-@media(max-width:600px){h1{font-size:22px}.meter{width:120px}.hud{bottom:190px;right:10px}.pad{left:50%;right:auto;transform:translateX(-50%)}}
+/* ---- 작은 UI: 화면을 최대한 덜 가리게 ---- */
+[hidden]{display:none!important}
+.top{top:6px;left:6px;right:auto;width:min(760px,calc(100% - 12px));gap:5px;padding:5px 7px;border-width:2px;border-radius:10px;box-shadow:0 3px 0 #0005}
+h1{font-size:17px;margin:0 2px 0 0;white-space:nowrap}
+.top input{flex:1 1 140px;min-height:32px;padding:4px 9px;font-size:16px;border-radius:7px}
+button,.file{min-height:32px;padding:0 10px;font-size:13px;border-radius:7px;box-shadow:0 2px 0 #a87b00;gap:4px}
+button.ghost,.file{box-shadow:0 2px 0 #10151c}
+.status{font-size:12px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+.status.full{white-space:normal}
+.hud{left:6px;bottom:6px;gap:5px;padding:5px 6px;border-width:2px;border-radius:10px;max-width:calc(100% - 12px)}
+.hud .t{display:inline}
+.meter{width:96px}
+.meter span{font-size:14px;line-height:1.1}
+.bar{height:6px}
+.rate{gap:4px 8px;padding-top:5px}
+.hud:not(.open) .rate{display:none}
+.rl{font-size:14px}
+#stars button{font-size:20px;min-height:32px;min-width:26px}
+#score,#saveNote{font-size:12px}
+.help{font-size:11px;line-height:1.3}
+.pad{right:6px;bottom:6px;grid-template-columns:repeat(3,40px);gap:4px;padding:5px;border-width:2px;border-radius:10px}
+.pad button{min-height:40px;font-size:16px}
+.pad .lbl{font-size:11px}
+.attr{right:6px;bottom:auto;top:6px;font-size:10px;padding:0 5px}
+@media(max-width:720px){
+  h1{display:none}
+  .hud .t,.file .t,#aiBtn .t{display:none}
+  .help{display:none}
+  .attr{top:auto;bottom:2px;right:auto;left:50%;transform:translateX(-50%);opacity:.75}
+  .hud{bottom:14px}
+  .pad{bottom:14px}
+  body:has(.pad.show) .hud{max-width:calc(100% - 150px)}
+  .pad .lbl{display:none}
+  .card .in{padding:12px 14px 14px}
+  .steps li{font-size:13px}
+}
+@media(pointer:coarse){.help{display:none} button,.file{min-height:38px} .top input{min-height:38px} .pad button{min-height:44px}}
+@media(min-width:721px){.attr{top:auto;bottom:6px}}
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <form class="top" id="f">
   <h1>학교 부수기</h1>
-  <input id="name" maxlength="40" placeholder="학교 이름을 입력하세요 (예: 서울고등학교)" autocomplete="off">
-  <label class="file" title="위성지도·항공사진 캡처, 건물 사진">📷 사진 첨부 <b id="pc"></b><input id="photos" type="file" accept="image/*" multiple></label>
-  <button id="go" type="submit">학교 만들기</button>
-  <button id="aiBtn" type="button" class="ghost">AI 설정</button>
+  <input id="name" maxlength="40" placeholder="학교 이름 (예: 서울고등학교)" autocomplete="off" aria-label="학교 이름">
+  <label class="file" title="위성지도·항공사진 캡처, 건물 사진" aria-label="사진 첨부">📷<span class="t"> 사진</span> <b id="pc"></b><input id="photos" type="file" accept="image/*" multiple></label>
+  <button id="go" type="submit">만들기</button>
+  <button id="aiBtn" type="button" class="ghost" aria-label="AI 설정">⚙<span class="t"> AI</span></button>
   <p class="status" id="st">학교 이름을 입력하세요. 실제 지도(OpenStreetMap)의 건물 윤곽을 따라 짓고, 위성 화면 캡처나 건물 사진을 첨부하면 층수·색이 더 정확해져요.</p>
 </form>
 <div class="hud">
-  <button type="button" id="mBomb" class="on">💣 폭탄</button>
-  <button type="button" id="mCrane" class="ghost">🏗 크레인</button>
-  <button type="button" id="reset" class="ghost">다시 짓기</button>
+  <button type="button" id="mBomb" class="on" aria-label="폭탄">💣<span class="t"> 폭탄</span></button>
+  <button type="button" id="mCrane" class="ghost" aria-label="크레인">🏗<span class="t"> 크레인</span></button>
+  <button type="button" id="reset" class="ghost" aria-label="다시 짓기">↺<span class="t"> 다시 짓기</span></button>
+  <button type="button" id="rateBtn" class="ghost" aria-label="구현도 평가" hidden>★<span class="t"> 평가</span></button>
   <div class="meter"><span id="pct">파괴율 0%</span><div class="bar"><i id="barI"></i></div></div>
   <div class="rate" id="rate" hidden>
     <span class="rl">구현도</span>
@@ -106,10 +144,10 @@ button:disabled{opacity:.5;cursor:wait}
     <button type="button" id="regen" class="ghost">AI로 새로 만들기</button>
     <span id="saveNote"></span>
   </div>
-  <p class="help">우클릭 드래그: 화면 회전 · 휠: 확대/축소 · 좌클릭: 폭탄 설치</p>
+  <p class="help">우클릭 드래그: 회전 · 휠: 확대 · 좌클릭: 폭탄</p>
 </div>
 <div class="pad" id="pad">
-  <div class="lbl">크레인 이동 (WASD / 방향키)</div>
+  <div class="lbl">크레인 이동</div>
   <span></span><button type="button" data-k="f">▲</button><span></span>
   <button type="button" data-k="l">◀</button><button type="button" data-k="b">▼</button><button type="button" data-k="r">▶</button>
 </div>
@@ -1334,7 +1372,7 @@ async function construct(sIn, osmIn){
   const cx = (extent.minX+extent.maxX)/2, cz = (extent.minZ+extent.maxZ)/2, span = Math.max(extent.maxX-extent.minX, extent.maxZ-extent.minZ, 60);
   // 처음 시점: 본관 정면을 가까이 (건물 디테일이 보이게)
   const mb = s.buildings.find(b => b.type==='main') || s.buildings[0];
-  if(mb){ const ob = mb.obb || PG.obb(mb.ring), [fx, fz] = fieldCenter(s), dx = fx - ob.cx, dz = fz - ob.cz, dl = Math.hypot(dx, dz) || 1, dist = Math.max(60, ob.L*0.9), h = mb.floors*(FHN+SL)*S;
+  if(mb){ const ob = mb.obb || PG.obb(mb.ring), [fx, fz] = fieldCenter(s), dx = fx - ob.cx, dz = fz - ob.cz, dl = Math.hypot(dx, dz) || 1, dist = Math.max(60, ob.L*0.9)*Math.max(1, 1.1/camera.aspect), h = mb.floors*(FHN+SL)*S;   // 세로 화면이면 조금 더 멀리서
     controls.target.set(ob.cx, h*0.45, ob.cz);
     camera.position.set(ob.cx + dx/dl*dist + dz/dl*dist*0.45, h + dist*0.4, ob.cz + dz/dl*dist - dx/dl*dist*0.45); }
   else { controls.target.set(cx, extent.h*0.3, cz); camera.position.set(cx + span*0.65, extent.h + span*0.45, cz + span*0.95); }
@@ -1490,7 +1528,7 @@ async function loadOSM(geo){
 }
 function showVersion(){
   const v = cur.versions[cur.idx];
-  $('rate').hidden = !cur.key;
+  $('rate').hidden = !cur.key; $('rateBtn').hidden = !cur.key;
   const stars = [...document.querySelectorAll('#stars button')];
   const mine = v ? v.mine : 0;
   stars.forEach((b, i) => { b.textContent = i < mine ? '★' : '☆'; b.setAttribute('aria-pressed', i < mine); b.disabled = !v; });
@@ -1554,6 +1592,8 @@ document.querySelectorAll('#stars button').forEach((btn, i) => btn.addEventListe
   catch(e){ $('saveNote').textContent = '평가를 저장하지 못했어요 (' + e.message + ')'; }
 }));
 
+$('rateBtn').addEventListener('click', () => document.querySelector('.hud').classList.toggle('open'));
+$('st').addEventListener('click', () => $('st').classList.toggle('full'));
 $('aiBtn').addEventListener('click', () => {
   $('prov').value = store.get('prov','auto'); $('gkey').value = store.get('gkey',''); $('gmodel').value = store.get('gmodel','gemini-flash-latest');
   $('modal').classList.add('show'); $('prov').focus();
