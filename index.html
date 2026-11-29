@@ -607,7 +607,7 @@ function clearAll(){
   for(const b of blocks) if(b.on) world.removeBody(b.body);
   grid = new Map(); active = new Set();
   for(const im of ims){ scene.remove(im); im.geometry.dispose(); if(im.dispose) im.dispose(); }
-  clearFx();
+  clearFx(); clearVoxels();
   blocks = []; ims = [];
   while(env.children.length){ const c = env.children.pop(); c.traverse(o => { if(o.geometry && o.geometry!==unitBox && o.geometry!==unitCyl) o.geometry.dispose(); if(o.dispose && o.isInstancedMesh) o.dispose(); }); }
 }
@@ -1311,22 +1311,19 @@ async function construct(sIn, osmIn){
   step(3); prog(0.4, '블록 설계 중…');
   try { await document.fonts.load('400 40px "Black Han Sans"'); } catch(e){}
   clearAll(); disposeMats(); spec = s0; rnd = rng(hash(s.key || s.displayName));
-  for(const b of s0.buildings) b.obb = PG.obb(b.ring);
-  // 설계는 실제 미터로 하고, 결과 블록을 통째로 S배 키움
-  const o = {bay:2.6, tile:3.4, split:2}; let list = plan(s0, o);
-  if(list.length > LIMIT){ o.split = 1; list = plan(s0, o); }
-  if(list.length > LIMIT){ o.split = 0; list = plan(s0, o); }
-  while(list.length > LIMIT && o.bay < 6){ o.bay += 0.5; o.tile += 1; list = plan(s0, o); }
-  for(const d of list){ for(const q of ['x','y','z','sx','sy','sz']) d[q] *= S; for(const x of d.decos || []){ x.o = x.o.map(v => v*S); x.s = x.s.map(v => v*S); } }
   for(const b of s.buildings) b.obb = PG.obb(b.ring);
+  // 건물마다 하나의 덩어리(거리장)로 만들고 겉면을 뽑음
+  const est = s.buildings.reduce((t, b) => t + b.obb.L*b.obb.D*b.floors, 0)/60;
+  ETA.enter('build', {n:est, est:1 + ETA.get('build1k')*est/1000});
   extent = {minX:Infinity,maxX:-Infinity,minZ:Infinity,maxZ:-Infinity,h:0};
-  for(const d of list){ const r = Math.max(d.sx, d.sz)/2;
-    extent.minX = Math.min(extent.minX, d.x-r); extent.maxX = Math.max(extent.maxX, d.x+r);
-    extent.minZ = Math.min(extent.minZ, d.z-r); extent.maxZ = Math.max(extent.maxZ, d.z+r); extent.h = Math.max(extent.h, d.y+d.sy/2); }
-  ETA.enter('build', {n:list.length, est:1 + ETA.get('build1k')*list.length/1000});
-  const late = ['clock','sign','tank','letter'];
-  list.sort((a,b) => (late.includes(a.m)?1:0) - (late.includes(b.m)?1:0) || a.y - b.y);
-  await createBlocks(list, s, (i, n) => { if(i > n*0.92) step(4); prog(0.42 + 0.38*i/n, `블록 ${i} / ${n}개 쌓는 중`); });
+  for(let i=0;i<s.buildings.length;i++){
+    const vb = buildVoxel(s.buildings[i], s);
+    extent.minX = Math.min(extent.minX, vb.x0); extent.maxX = Math.max(extent.maxX, vb.x0 + vb.nx*VS);
+    extent.minZ = Math.min(extent.minZ, vb.z0); extent.maxZ = Math.max(extent.maxZ, vb.z0 + vb.nz*VS); extent.h = Math.max(extent.h, vb.H);
+    if(i > s.buildings.length*0.8) step(4);
+    prog(0.42 + 0.38*(i+1)/s.buildings.length, `건물 ${i+1} / ${s.buildings.length}동 빚는 중`); await nextFrame();
+  }
+  buildDecor(s);
   ETA.enter('env'); step(5); prog(0.82, '운동장과 교내 시설을 만드는 중…'); await nextFrame();
   buildCampus(s);
   step(6); prog(0.9, '주변 동네를 짓는 중…'); await nextFrame();
@@ -1345,7 +1342,7 @@ async function construct(sIn, osmIn){
   const sc = sun.shadow.camera, R = Math.max(fx1-fx0, fz1-fz0)*0.6 + 30;
   Object.assign(sc, {left:-R, right:R, top:R, bottom:-R, far:R*3+150}); sc.updateProjectionMatrix();
   sun.position.set((fx0+fx1)/2+R*0.6, R+60, (fz0+fz1)/2+R*0.4); sun.target.position.set((fx0+fx1)/2, 0, (fz0+fz1)/2);
-  ETA.stop(); step(7); prog(1, `완공! 블록 ${list.length}개. 이제 부숴 보세요.`); $('eta').textContent = '완공!'; await wait(600);
+  ETA.stop(); step(7); prog(1, `완공! 건물 ${s.buildings.length}동. 이제 부숴 보세요.`); $('eta').textContent = '완공!'; await wait(600);
   $('load').classList.remove('show'); $('hint').textContent = '';
 }
 
@@ -1580,7 +1577,7 @@ cv.addEventListener('pointerup', e => {
   if(Math.hypot(e.clientX-downAt[0], e.clientY-downAt[1]) > 6) return;
   mv.set(e.clientX/innerWidth*2-1, -(e.clientY/innerHeight)*2+1);
   ray.setFromCamera(mv, camera);
-  const hit = ray.intersectObjects(ims.concat(grass), false)[0];
+  const hit = ray.intersectObjects(vMeshes.concat(grass), false)[0];
   if(hit) plantBomb(hit.point);
 });
 const bombGeo = new THREE.SphereGeometry(0.9, 14, 10), bombMat = new THREE.MeshStandardMaterial({color:C(0x222222), roughness:.4});
@@ -1591,23 +1588,226 @@ function plantBomb(p){
   scene.add(m); effects.push({type:'fuse', mesh:m, t:0});
 }
 function explode(p){
-  const R = 14, PW = 32, c = new CANNON.Vec3(p.x, p.y, p.z);
-  for(const b of near(p.x, p.y, p.z, R+3)) activate(b);
-  const hit = [], cols = [];
-  for(const i of active){ const b = blocks[i]; if(b.body.position.distanceTo(c) < R*0.7) hit.push(b); }
-  for(const b of hit){ cols.push(b.col); fracture(b); }
-  spawnDust(p, 28, 1); spawnDebris(p, 140, cols.length ? cols : ['#9a9893'], 1);
-  for(const i of active){
-    const b = blocks[i], d = b.body.position.vsub(c), dist = d.length();
-    if(dist < R){
-      b.body.wakeUp(); d.normalize(); d.y += 0.4;
-      const k = PW*(1-dist/R);
-      b.body.velocity.vadd(d.scale(k), b.body.velocity);
-      b.body.angularVelocity.set((Math.random()-.5)*k*.3, (Math.random()-.5)*k*.3, (Math.random()-.5)*k*.3);
-    }
-  }
+  const R = 9*S;
+  const {cols} = carve(p.x, p.y, p.z, R, 0.35);   // 반죽처럼 둥글게 파임
+  spawnDust(p, 30, 1.1); spawnDebris(p, 160, cols.length ? cols : ['#9a9893'], 1);
   const fl = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({color:C(0xffa31a), transparent:true}));
   fl.position.copy(p); scene.add(fl); effects.push({type:'flash', mesh:fl, t:0});
+}
+
+/* ---------- 반죽 건물: 건물을 하나의 연속된 덩어리(거리장)로 만들고, 맞은 자리를 둥글게 파냄 ---------- */
+const VS = 0.8, CH = 16;            // 격자 한 칸 크기, 덩어리 하나를 나누는 조각 크기
+let vbs = [], vMeshes = [], vDecor = [];
+function vnoise3(x, y, z){            // 부드러운 3D 값 노이즈 (구멍 가장자리를 울퉁불퉁하게)
+  const h = (i, j, k) => { let n = Math.imul(i, 374761393) + Math.imul(j, 668265263) + Math.imul(k, 2147483647); n = Math.imul(n ^ (n >>> 13), 1274126177); return ((n ^ (n >>> 16)) >>> 0)/4294967296; };
+  const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z), xf = x-xi, yf = y-yi, zf = z-zi;
+  const s = t => t*t*(3-2*t), u = s(xf), v = s(yf), w = s(zf), L = (a, b, t) => a + (b-a)*t;
+  return L(L(L(h(xi,yi,zi), h(xi+1,yi,zi), u), L(h(xi,yi+1,zi), h(xi+1,yi+1,zi), u), v),
+           L(L(h(xi,yi,zi+1), h(xi+1,yi,zi+1), u), L(h(xi,yi+1,zi+1), h(xi+1,yi+1,zi+1), u), v), w);
+}
+function bldMaterial(b, H, FHs){
+  const p = b.pal, base = b.base || p.wall;
+  const m = new THREE.MeshStandardMaterial({roughness:.85, metalness:0, envMapIntensity:.5});
+  const U = {uWall:{value:C(p.wall)}, uBand:{value:C(p.band)}, uBase:{value:C(base)}, uRoof:{value:C(p.roof)}, uFrame:{value:C(p.frame)}, uTrim:{value:C(p.trim)},
+    uFH:{value:FHs}, uBay:{value:2.6*S}, uTop:{value:H}, uMat:{value:p.mat==='brick' ? 1 : p.mat==='stone' ? 2 : p.mat==='concrete' ? 3 : 0},
+    uWin:{value:(b.type==='gym'||b.type==='hall') ? 2 : b.type==='stair' ? 3 : 0}, uScale:{value:S}, uAx:{value:new THREE.Vector2(Math.cos(b.obb.th), Math.sin(b.obb.th))}};
+  m.onBeforeCompile = sh => {
+    Object.assign(sh.uniforms, U);
+    sh.vertexShader = 'attribute float carve;\nvarying vec3 vWPos;\nvarying vec3 vWNrm;\nvarying float vCarve;\n' + sh.vertexShader.replace('#include <worldpos_vertex>',
+      '#include <worldpos_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvWNrm = normalize(mat3(modelMatrix) * objectNormal);\nvCarve = carve;');
+    sh.fragmentShader = `varying vec3 vWPos;\nvarying vec3 vWNrm;\nvarying float vCarve;
+uniform vec3 uWall; uniform vec3 uBand; uniform vec3 uBase; uniform vec3 uRoof; uniform vec3 uFrame; uniform vec3 uTrim;
+uniform float uFH; uniform float uBay; uniform float uTop; uniform float uMat; uniform float uWin; uniform float uScale; uniform vec2 uAx;
+float h1(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
+  return mix(mix(h1(i), h1(i+vec2(1.0,0.0)), f.x), mix(h1(i+vec2(0.0,1.0)), h1(i+vec2(1.0,1.0)), f.x), f.y); }
+` + sh.fragmentShader.replace('void main() {', 'void main() {\n float glassMask = 0.0;').replace('#include <map_fragment>', `
+  vec3 Nw = normalize(vWNrm); vec3 Pw = vWPos; vec3 col;
+  float rub = smoothstep(0.35, 0.75, vCarve);
+  if(Nw.y > 0.55 || (Pw.y > uTop - 0.25*uScale && uWin < 1.5)){ col = uRoof * (0.88 + 0.12*n2(Pw.xz*0.25)); if(Pw.y < uTop - 0.6*uScale) col = uWall*0.8; }
+  else if(Nw.y < -0.55){ col = uWall * 0.55; }
+  else {
+    vec2 ay = vec2(-uAx.y, uAx.x), nh = normalize(Nw.xz + 1e-5);
+    vec2 tg = abs(dot(nh, uAx)) > 0.92 ? ay : abs(dot(nh, ay)) > 0.92 ? uAx : vec2(-nh.y, nh.x);   // 벽 방향은 건물 축 기준으로 고정 (창이 흔들리지 않게)
+    float u = dot(Pw.xz, tg);
+    float fl = floor(Pw.y / uFH), fy = fract(Pw.y / uFH), bi = floor(u / uBay), fu = fract(u / uBay);
+    vec3 wall = fl < 0.5 ? uBase : uWall;
+    if(uMat > 0.5 && uMat < 1.5){ float by = Pw.y/(0.075*uScale), row = floor(by), bx = (u/uScale + mod(row, 2.0)*0.11)/0.22;
+      wall *= 0.86 + 0.24*h1(vec2(floor(bx), row)); wall = mix(wall, vec3(0.78, 0.76, 0.72), clamp(step(0.82, fract(by)) + step(0.93, fract(bx)), 0.0, 1.0)*0.75); }
+    else if(uMat > 1.5 && uMat < 2.5){ float by = Pw.y/(0.6*uScale), row = floor(by), bx = (u/uScale + mod(row, 2.0)*0.6)/1.2;
+      wall *= 0.92 + 0.12*h1(vec2(floor(bx), row)); wall *= 1.0 - 0.18*(step(0.96, fract(by)) + step(0.98, fract(bx))); }
+    else { wall *= 0.93 + 0.1*n2(vec2(u*0.12, Pw.y*0.2)); }
+    col = wall;
+    if(Pw.y > uTop - 0.8*uScale){ col = uTrim; }
+    else if(fy > 0.89 && uWin < 1.5){ col = uBand; }
+    else {
+      float x0 = 0.14, x1 = 0.86, y0 = 0.28, y1 = 0.82;
+      if(uWin > 1.5 && uWin < 2.5){ x0 = 0.1; x1 = 0.9; y0 = 0.2; y1 = 0.75; }
+      if(uWin > 2.5){ x0 = 0.38; x1 = 0.62; y0 = 0.08; y1 = 0.92; }
+      bool win = fu > x0 && fu < x1 && fy > y0 && fy < y1;
+      if(win){
+        float fx = (fu - x0)/(x1 - x0), fz = (fy - y0)/(y1 - y0);
+        float fr = step(fx, 0.035) + step(0.965, fx) + step(fz, 0.045) + step(0.955, fz) + step(abs(fx - 0.5), 0.018) + step(abs(fz - 0.42), 0.022);
+        float rv = h1(vec2(bi*1.7 + 3.0, fl*3.1 + 1.0));
+        vec3 gl = mix(vec3(0.06, 0.11, 0.18), vec3(0.42, 0.58, 0.74), clamp(fz*0.7 + 0.25*h1(vec2(bi, fl)), 0.0, 1.0));
+        if(rv < 0.22) gl = mix(gl, vec3(0.92, 0.86, 0.68), clamp(step(fx, 0.2) + step(0.8, fx), 0.0, 1.0));
+        else if(rv < 0.32) gl = mix(gl, vec3(0.88, 0.87, 0.82), step(0.5, fract(fz*9.0))*0.7);
+        else if(rv > 0.86) gl += vec3(0.20, 0.19, 0.14);
+        if(fr > 0.5) col = uFrame; else { col = gl; glassMask = 1.0; }
+      } else if(uWin < 1.5 && fu > x0 - 0.02 && fu < x1 + 0.02 && fy > y0 - 0.035 && fy < y0){ col = uTrim; }
+      else if(uWin < 1.5 && fu > x0 && fu < x1 && fy > y0 - 0.16 && fy < y0 - 0.035){ col *= 0.88; }
+    }
+    col *= 0.82 + 0.18*smoothstep(0.0, 2.5*uScale, Pw.y);
+  }
+  vec3 rc = mix(vec3(0.36, 0.34, 0.31), vec3(0.6, 0.57, 0.52), n2(Pw.xz*1.3 + Pw.y*0.7)) * (0.75 + 0.3*n2(Pw.xy*3.1 + Pw.z));
+  col = mix(col, rc, rub); glassMask *= 1.0 - rub;
+  diffuseColor.rgb = col;`).replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n roughnessFactor = mix(roughnessFactor, 0.08, glassMask);')
+     .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n metalnessFactor = mix(metalnessFactor, 0.55, glassMask);');
+  };
+  m.customProgramCacheKey = () => 'dough-bld';
+  return m;
+}
+function buildVoxel(b, s){
+  const tall = b.type==='gym' || b.type==='hall', FHs = ((tall ? 8.5 : 3.6) + 0.45)*S, gable = b.roof==='gable' && b.ring.length <= 5;
+  const H = b.floors*FHs + (gable ? 0 : 0.8*S), ob = b.obb = PG.obb(b.ring), rh = gable ? ob.D*0.22 : 0;
+  const xs = b.ring.map(p => p[0]), zs = b.ring.map(p => p[1]);
+  const x0 = Math.min(...xs) - 2*VS, z0 = Math.min(...zs) - 2*VS, y0 = -VS;
+  const nx = Math.ceil((Math.max(...xs) - x0 + 2*VS)/VS) + 1, nz = Math.ceil((Math.max(...zs) - z0 + 2*VS)/VS) + 1, ny = Math.ceil((H + rh + 2*VS - y0)/VS) + 1;
+  const d = new Float32Array(nx*ny*nz), c = Math.cos(ob.th), sn = Math.sin(ob.th);
+  let solid = 0;
+  for(let k=0;k<nz;k++) for(let i=0;i<nx;i++){
+    const x = x0 + i*VS, z = z0 + k*VS;
+    let e = PG.edgeDist(b.ring, x, z); for(const h of b.holes||[]) e = Math.min(e, PG.edgeDist(h, x, z));
+    const d2 = inB(b, x, z, 0) ? -e : e;
+    const lv = -(x - ob.cx)*sn + (z - ob.cz)*c, top = H + (gable ? rh*Math.max(0, 1 - Math.abs(lv)/(ob.D/2)) : 0);
+    for(let j=0;j<ny;j++){ const y = y0 + j*VS, v = Math.max(d2, y - top, -y); d[i + nx*(j + ny*k)] = v; if(v < 0) solid++; }
+  }
+  const vb = {b, x0, y0, z0, nx, ny, nz, d, solid, solid0:solid, H, FHs, carves:[], chunks:new Map(), mat:bldMaterial(b, H, FHs), col:b.pal.wall};
+  for(let cz=0; cz*CH<nz-1; cz++) for(let cy=0; cy*CH<ny-1; cy++) for(let cx=0; cx*CH<nx-1; cx++) meshChunk(vb, cx, cy, cz);
+  vbs.push(vb); return vb;
+}
+// 표면 그물망(surface nets): 거리장에서 부드러운 겉면을 뽑음
+const CORN = [[0,0,0],[1,0,0],[0,1,0],[1,1,0],[0,0,1],[1,0,1],[0,1,1],[1,1,1]];
+const EDG = [[0,1],[2,3],[4,5],[6,7],[0,2],[1,3],[4,6],[5,7],[0,4],[1,5],[2,6],[3,7]];
+function meshChunk(vb, cx, cy, cz){
+  const {nx, ny, nz, d, x0, y0, z0} = vb, D = (i, j, k) => d[i + nx*(j + ny*k)];
+  const pos = [], nrm = [], crv = [], idx = [], vmap = new Map(), cv = new Float32Array(8);
+  const vert = (i, j, k) => {
+    const key = i + nx*(j + ny*k); let r = vmap.get(key); if(r !== undefined) return r;
+    for(let q=0;q<8;q++) cv[q] = D(i + CORN[q][0], j + CORN[q][1], k + CORN[q][2]);
+    let px = 0, py = 0, pz = 0, n = 0;
+    for(const [a, b2] of EDG){ const va = cv[a], vb2 = cv[b2]; if((va < 0) === (vb2 < 0)) continue; const t = va/(va - vb2);
+      px += CORN[a][0] + (CORN[b2][0]-CORN[a][0])*t; py += CORN[a][1] + (CORN[b2][1]-CORN[a][1])*t; pz += CORN[a][2] + (CORN[b2][2]-CORN[a][2])*t; n++; }
+    if(!n){ px = py = pz = 0.5; n = 1; }
+    let lx = px/n, ly = py/n, lz = pz/n;
+    let gx = (cv[1]+cv[3]+cv[5]+cv[7]) - (cv[0]+cv[2]+cv[4]+cv[6]), gy = (cv[2]+cv[3]+cv[6]+cv[7]) - (cv[0]+cv[1]+cv[4]+cv[5]), gz = (cv[4]+cv[5]+cv[6]+cv[7]) - (cv[0]+cv[1]+cv[2]+cv[3]);
+    const gl = Math.hypot(gx, gy, gz) || 1;
+    {   // 겉면 위로 한 번 끌어당겨 물결 없이 평평하게
+      const L = (a2, b3, t) => a2 + (b3-a2)*t;
+      const val = L(L(L(cv[0], cv[1], lx), L(cv[2], cv[3], lx), ly), L(L(cv[4], cv[5], lx), L(cv[6], cv[7], lx), ly), lz);
+      const g4 = gl/4, step2 = val/VS/(g4/VS + 1e-6);   // 칸 단위 이동량
+      lx = Math.min(1, Math.max(0, lx - gx/gl*step2)); ly = Math.min(1, Math.max(0, ly - gy/gl*step2)); lz = Math.min(1, Math.max(0, lz - gz/gl*step2));
+    }
+    const X = x0 + (i + lx)*VS, Y = y0 + (j + ly)*VS, Z = z0 + (k + lz)*VS;
+    let cr = 0; for(const q of vb.carves){ const dd = Math.hypot(X-q.x, Y-q.y, Z-q.z); if(dd < q.r + 0.9*VS){ cr = 1; break; } }
+    r = pos.length/3; pos.push(X, Y, Z); nrm.push(gx/gl, gy/gl, gz/gl); crv.push(cr); vmap.set(key, r); return r;
+  };
+  const tri = (a, b2, c2) => {
+    const ax = pos[a*3], ay = pos[a*3+1], az = pos[a*3+2];
+    const ux = pos[b2*3]-ax, uy = pos[b2*3+1]-ay, uz = pos[b2*3+2]-az, wx = pos[c2*3]-ax, wy = pos[c2*3+1]-ay, wz = pos[c2*3+2]-az;
+    const fx = uy*wz - uz*wy, fy = uz*wx - ux*wz, fz = ux*wy - uy*wx;
+    const sx = nrm[a*3] + nrm[b2*3] + nrm[c2*3], sy = nrm[a*3+1] + nrm[b2*3+1] + nrm[c2*3+1], sz = nrm[a*3+2] + nrm[b2*3+2] + nrm[c2*3+2];
+    if(fx*sx + fy*sy + fz*sz < 0) idx.push(a, c2, b2); else idx.push(a, b2, c2);
+  };
+  const quad = (a, b2, c2, e) => { tri(a, b2, c2); tri(a, c2, e); };
+  const i1 = Math.min((cx+1)*CH, nx-1), j1 = Math.min((cy+1)*CH, ny-1), k1 = Math.min((cz+1)*CH, nz-1);
+  for(let k=cz*CH; k<k1; k++) for(let j=cy*CH; j<j1; j++) for(let i=cx*CH; i<i1; i++){
+    const s0 = D(i, j, k) < 0;
+    if(j>0 && k>0 && (D(i+1, j, k) < 0) !== s0) quad(vert(i, j-1, k-1), vert(i, j, k-1), vert(i, j, k), vert(i, j-1, k));
+    if(i>0 && k>0 && (D(i, j+1, k) < 0) !== s0) quad(vert(i-1, j, k-1), vert(i, j, k-1), vert(i, j, k), vert(i-1, j, k));
+    if(i>0 && j>0 && (D(i, j, k+1) < 0) !== s0) quad(vert(i-1, j-1, k), vert(i, j-1, k), vert(i, j, k), vert(i-1, j, k));
+  }
+  const key = cx + ',' + cy + ',' + cz, old = vb.chunks.get(key);
+  if(old){ scene.remove(old); old.geometry.dispose(); vMeshes.splice(vMeshes.indexOf(old), 1); vb.chunks.delete(key); }
+  if(!idx.length) return;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  g.setAttribute('carve', new THREE.Float32BufferAttribute(crv, 1));
+  g.setIndex(pos.length/3 > 65535 ? new THREE.Uint32BufferAttribute(idx, 1) : new THREE.Uint16BufferAttribute(idx, 1));
+  g.computeBoundingSphere();
+  const m = new THREE.Mesh(g, vb.mat); m.castShadow = m.receiveShadow = true; m.userData.vb = vb;
+  scene.add(m); vb.chunks.set(key, m); vMeshes.push(m);
+}
+// 둥글게 파내기 (가장자리는 노이즈로 울퉁불퉁)
+function carve(cx, cy, cz, r, rough){
+  let removed = 0; const cols = [];
+  for(const vb of vbs){
+    const {nx, ny, nz, d, x0, y0, z0} = vb, R = r*(1 + rough) + VS;
+    const i0 = Math.max(0, Math.floor((cx - R - x0)/VS)), i1 = Math.min(nx-1, Math.ceil((cx + R - x0)/VS));
+    const j0 = Math.max(0, Math.floor((cy - R - y0)/VS)), j1 = Math.min(ny-1, Math.ceil((cy + R - y0)/VS));
+    const k0 = Math.max(0, Math.floor((cz - R - z0)/VS)), k1 = Math.min(nz-1, Math.ceil((cz + R - z0)/VS));
+    if(i0 > i1 || j0 > j1 || k0 > k1) continue;
+    let hit = 0;
+    for(let k=k0;k<=k1;k++) for(let j=j0;j<=j1;j++) for(let i=i0;i<=i1;i++){
+      const X = x0 + i*VS, Y = y0 + j*VS, Z = z0 + k*VS, dx = X-cx, dy = Y-cy, dz = Z-cz, dist = Math.hypot(dx, dy, dz);
+      if(dist > R) continue;
+      const rr = r*(1 + rough*(vnoise3(X*0.35, Y*0.35, Z*0.35)*2 - 1));
+      const at = i + nx*(j + ny*k), old = d[at], nv = Math.max(old, rr - dist);
+      if(nv !== old){ if(old < 0 && nv >= 0){ vb.solid--; hit++; } d[at] = nv; }
+    }
+    if(!hit) continue;
+    removed += hit; cols.push(vb.col);
+    vb.carves.push({x:cx, y:cy, z:cz, r:r*(1 + rough)});
+    const c0 = Math.max(0, Math.floor((i0-1)/CH)), c1 = Math.floor((i1+1)/CH), e0 = Math.max(0, Math.floor((j0-1)/CH)), e1 = Math.floor((j1+1)/CH), f0 = Math.max(0, Math.floor((k0-1)/CH)), f1 = Math.floor((k1+1)/CH);
+    for(let z=f0; z<=f1; z++) for(let y=e0; y<=e1; y++) for(let x=c0; x<=c1; x++) if(x*CH < nx-1 && y*CH < ny-1 && z*CH < nz-1) meshChunk(vb, x, y, z);
+  }
+  for(const o of vDecor){ if(!o.parent) continue; const p = o.getWorldPosition(vO); if(p.distanceTo(vP.set(cx, cy, cz)) < r*(1 + rough) + 0.5){ scene.remove(o); o.parent = null; } }
+  return {removed, cols};
+}
+function sdfAt(x, y, z){   // 가장 가까운 건물 겉면까지 거리 (음수면 건물 속)
+  let best = Infinity;
+  for(const vb of vbs){
+    const fi = (x - vb.x0)/VS, fj = (y - vb.y0)/VS, fk = (z - vb.z0)/VS;
+    if(fi < 0 || fj < 0 || fk < 0 || fi >= vb.nx-1 || fj >= vb.ny-1 || fk >= vb.nz-1) continue;
+    const i = Math.floor(fi), j = Math.floor(fj), k = Math.floor(fk), u = fi-i, v = fj-j, w = fk-k, D = (a, b2, c2) => vb.d[a + vb.nx*(b2 + vb.ny*c2)];
+    const L = (a, b2, t) => a + (b2-a)*t;
+    const val = L(L(L(D(i,j,k), D(i+1,j,k), u), L(D(i,j+1,k), D(i+1,j+1,k), u), v), L(L(D(i,j,k+1), D(i+1,j,k+1), u), L(D(i,j+1,k+1), D(i+1,j+1,k+1), u), v), w);
+    best = Math.min(best, val);
+  }
+  return best;
+}
+function damagePct(){ let a = 0, b2 = 0; for(const vb of vbs){ a += vb.solid0; b2 += vb.solid; } return a ? Math.round((1 - b2/a)*100) : 0; }
+function clearVoxels(){
+  for(const m of vMeshes){ scene.remove(m); m.geometry.dispose(); }
+  for(const vb of vbs) vb.mat.dispose();
+  for(const o of vDecor) scene.remove(o);
+  vbs = []; vMeshes = []; vDecor = [];
+}
+// 본관 간판·시계, 옥상 설비 (맞으면 같이 사라짐)
+function buildDecor(s){
+  const main = s.buildings.find(b => b.type==='main'), [fx, fz] = fieldCenter(s);
+  for(const vb of vbs){
+    const b = vb.b, ring = b.ring, ob = b.obb;
+    if(b.roof!=='gable'){
+      const r = rng(hash(b.id || ob.cx)), n = Math.min(8, Math.round(ob.L*ob.D/(260*S*S)));
+      for(let i=0;i<n;i++){ const lu = (r()-.5)*(ob.L - 6*S), lv = (r()-.5)*(ob.D - 6*S), x = ob.cx + lu*Math.cos(ob.th) - lv*Math.sin(ob.th), z = ob.cz + lu*Math.sin(ob.th) + lv*Math.cos(ob.th);
+        if(!inB(b, x, z, 2*S)) continue;
+        const m = new THREE.Mesh(new THREE.BoxGeometry(1.8*S, 1.1*S, 1.2*S), decoMat('roofunit')); m.position.set(x, vb.H + 0.55*S, z); m.rotation.y = -ob.th; m.castShadow = true; scene.add(m); vDecor.push(m); }
+    }
+    if(b !== main) continue;
+    let best = null;
+    for(let i=0;i<ring.length;i++){ const a = ring[i], q = ring[(i+1)%ring.length], L = Math.hypot(q[0]-a[0], q[1]-a[1]); if(L < 15*S) continue;
+      const nx2 = (q[1]-a[1])/L, nz2 = -(q[0]-a[0])/L, mx = (a[0]+q[0])/2, mz = (a[1]+q[1])/2, fl = Math.hypot(fx-mx, fz-mz) || 1, f = (nx2*(fx-mx) + nz2*(fz-mz))/fl;
+      if(!best || L*(f+1.2) > best.L*(best.f+1.2)) best = {a, q, L, nx:nx2, nz:nz2, mx, mz, f}; }
+    if(!best) continue;
+    const yaw = Math.atan2(best.nx, best.nz), lw = Math.min(best.L*0.45, 30*S);
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(lw, 2.2*S), new THREE.MeshStandardMaterial({map:signTex(s.sign, b.pal.band, '#ffffff', 1024, 96), roughness:.6}));
+    const so = 0.05 + 0.15*S + 0.04; sign.position.set(best.mx + best.nx*so, vb.H + 1.3*S, best.mz + best.nz*so); sign.rotation.y = yaw; scene.add(sign); vDecor.push(sign);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(lw, 2.2*S, 0.3*S), new THREE.MeshStandardMaterial({color:C(b.pal.band)})); back.position.set(best.mx + best.nx*0.05, vb.H + 1.3*S, best.mz + best.nz*0.05); back.rotation.y = yaw; back.castShadow = true; scene.add(back); vDecor.push(back);
+    if(s.features.clock && b.floors > 1){ const ux = (best.q[0]-best.a[0])/best.L, uz = (best.q[1]-best.a[1])/best.L, off = Math.min(lw/2 + 4*S, best.L/2 - 3*S);
+      const clk = new THREE.Mesh(new THREE.CircleGeometry(2*S, 40), new THREE.MeshStandardMaterial({map:T_.clock().map, roughness:.5}));
+      clk.position.set(best.mx + ux*off + best.nx*0.2, vb.H - 1.2*S - (vb.FHs*0.3), best.mz + uz*off + best.nz*0.2); clk.rotation.y = yaw; scene.add(clk); vDecor.push(clk); }
+  }
 }
 
 /* ---------- 잔해 · 먼지 ---------- */
@@ -1760,6 +1960,15 @@ function loop(now){
   }
   world.step(1/60, dt, 3);
   if(++frame % 2 === 0) moving = wakeNear();
+  // 크레인 쇠공이 건물에 닿으면 반죽처럼 밀고 들어가며 파냄
+  if(ball && frame % 2 === 0 && vbs.length){
+    const bp = ball.position, dd = sdfAt(bp.x, bp.y, bp.z);
+    if(dd < ballR*0.95){
+      const sp = ball.velocity.length(), {removed, cols} = carve(bp.x, bp.y, bp.z, ballR*1.12, 0.18);
+      if(removed){ ball.velocity.scale(Math.max(0.6, 1 - removed*0.004), ball.velocity);
+        if(sp > 2 && performance.now() - lastBallHit > 250){ lastBallHit = performance.now(); const v = new THREE.Vector3(bp.x, bp.y, bp.z); spawnDust(v, 6, 0.6); spawnDebris(v, 24, cols, 0.5); } }
+    }
+  }
   if(!moving && frame % 90 === 0) sleepAll();
   let moved = 0;
   for(const i of active){ const b = blocks[i]; if(b.body.sleepState !== 2) setInst(b); }
@@ -1777,8 +1986,8 @@ function loop(now){
     if(e.type==='fuse'){ e.mesh.scale.setScalar(1 + Math.sin(e.t*30)*0.15); if(e.t > 1){ scene.remove(e.mesh); explode(e.mesh.position.clone()); effects.splice(i,1); } }
     else { e.mesh.scale.setScalar(1 + e.t*22); e.mesh.material.opacity = Math.max(0, 1 - e.t*2.5); if(e.t > 0.4){ scene.remove(e.mesh); e.mesh.geometry.dispose(); e.mesh.material.dispose(); effects.splice(i,1); } }
   }
-  if(blocks.length && frame % 10 === 0){
-    const p = Math.round(moved / blocks.length * 100);
+  if(vbs.length && frame % 10 === 0){
+    const p = damagePct();
     $('pct').textContent = '파괴율 ' + p + '%'; $('barI').style.width = p + '%';
   }
   controls.update();
