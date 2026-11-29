@@ -505,15 +505,25 @@ function plan(s, o){
       // 바닥/지붕 판: 건물 주축 방향 격자, 윤곽 안쪽만
       const ob = b.obb || (b.obb = PG.obb(b.ring)), c = Math.cos(ob.th), sn = Math.sin(ob.th), yaw = -ob.th, top = f===b.floors-1;
       const W = ob.L + 0.4, Dd = ob.D + 0.4, nx = Math.ceil(W/o.tile), nz = Math.ceil(Dd/o.tile), tx = W/nx, tz = Dd/nz;
-      for(let i=0;i<nx;i++) for(let j=0;j<nz;j++){
-        const lu = -W/2 + tx*(i+.5), lv = -Dd/2 + tz*(j+.5), x = ob.cx + lu*c - lv*sn, z = ob.cz + lu*sn + lv*c;
-        if(!inB(b, x, z, 0)) continue;
-        const decos = [];
-        if(top && b.roof!=='gable' && tx > 2 && tz > 2 && inB(b, x, z, 1.5)){ const q = rnd();   // 옥상 설비
-          if(q < 0.07) decos.push({k:'roofunit', o:[0, SL/2 + 0.55, 0], s:[Math.min(1.8, tx-0.6), 1.1, Math.min(1.2, tz-0.6)]});
-          else if(q < 0.11) decos.push({k:'vent', o:[0, SL/2 + 0.45, 0], s:[0.5, 0.9, 0.5]}); }
-        add(x, y0+FH+SL/2+0.01, z, tx-0.01, SL, tz-0.01, top ? (b.roof==='gable'?'band':'roofSlab') : 'slab', yaw, {decos});
-      }
+      // 비스듬한 벽에서 바닥판이 밖으로 톱니처럼 튀어나오지 않게: 걸치는 판은 4등분을 두 번까지 해서 안쪽 조각만 씀
+      const okPt = (x, z) => (PG.inside(b.ring, x, z) || PG.edgeDist(b.ring, x, z) < 0.3) && !(b.holes||[]).some(h => PG.inside(h, x, z) && PG.edgeDist(h, x, z) > 0.3);
+      const W2 = (lu, lv) => [ob.cx + lu*c - lv*sn, ob.cz + lu*sn + lv*c];
+      const tile = (lu, lv, w, d, depth) => {
+        const cs = [[-1,-1],[1,-1],[1,1],[-1,1]].map(([a,q]) => W2(lu + a*w/2, lv + q*d/2)), n = cs.filter(p => okPt(p[0], p[1])).length;
+        const [x, z] = W2(lu, lv);
+        if(n === 4){
+          const decos = [];
+          if(top && b.roof!=='gable' && w > 2 && d > 2 && inB(b, x, z, 1.5)){ const q = rnd();   // 옥상 설비
+            if(q < 0.07) decos.push({k:'roofunit', o:[0, SL/2 + 0.55, 0], s:[Math.min(1.8, w-0.6), 1.1, Math.min(1.2, d-0.6)]});
+            else if(q < 0.11) decos.push({k:'vent', o:[0, SL/2 + 0.45, 0], s:[0.5, 0.9, 0.5]}); }
+          add(x, y0+FH+SL/2+0.01, z, w-0.01, SL, d-0.01, top ? (b.roof==='gable'?'band':'roofSlab') : 'slab', yaw, {decos});
+          return;
+        }
+        if(n === 0 && !inB(b, x, z, 0)) return;
+        if(depth >= 2) return;
+        for(const [a, q] of [[-1,-1],[1,-1],[1,1],[-1,1]]) tile(lu + a*w/4, lv + q*d/4, w/2, d/2, depth + 1);
+      };
+      for(let i=0;i<nx;i++) for(let j=0;j<nz;j++) tile(-W/2 + tx*(i+.5), -Dd/2 + tz*(j+.5), tx, tz, 0);
     }
     const topY = b.floors*(FH+SL) + 0.02, ob = b.obb;
     if(b.roof==='gable' && b.ring.length <= 5){
