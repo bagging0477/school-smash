@@ -169,7 +169,7 @@ const store = {get(k,d){ try{ const v = localStorage.getItem(k); return v===null
 /* ---------- 렌더러 / 씬 ---------- */
 const cv = $('c');
 const renderer = new THREE.WebGLRenderer({canvas:cv, antialias:true});
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.outputEncoding = THREE.sRGBEncoding;
@@ -179,7 +179,7 @@ const scene = new THREE.Scene();
 { const c = document.createElement('canvas'); c.width = 4; c.height = 256; const g = c.getContext('2d');
   const gr = g.createLinearGradient(0,0,0,256); gr.addColorStop(0,'#4f9fdc'); gr.addColorStop(.6,'#bfe0f5'); gr.addColorStop(1,'#eef6fb');
   g.fillStyle = gr; g.fillRect(0,0,4,256); const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; scene.background = t; }
-scene.fog = new THREE.Fog(C(0xcfe4f2), 300, 900);
+scene.fog = new THREE.Fog(C(0xcfe4f2), 450, 1400);
 if(THREE.RoomEnvironment){ try { const pm = new THREE.PMREMGenerator(renderer); scene.environment = pm.fromScene(new THREE.RoomEnvironment(), 0.04).texture; } catch(e){} }
 const camera = new THREE.PerspectiveCamera(50, 1, 0.5, 2000);
 camera.position.set(60, 45, 85);
@@ -187,6 +187,7 @@ const controls = new THREE.OrbitControls(camera, cv);
 controls.target.set(0, 8, 0);
 controls.maxPolarAngle = Math.PI * 0.48;
 controls.enableDamping = true;
+controls.zoomSpeed = 2.2; controls.minDistance = 8;
 controls.enablePan = false;
 controls.mouseButtons = {LEFT:-1, MIDDLE:THREE.MOUSE.DOLLY, RIGHT:THREE.MOUSE.ROTATE};
 cv.addEventListener('contextmenu', e => e.preventDefault());
@@ -210,7 +211,8 @@ function resize(){ const w = innerWidth, h = innerHeight; renderer.setSize(w,h,f
 addEventListener('resize', resize); resize();
 
 /* ---------- 텍스처 (색 + 유리 반사 마스크) ---------- */
-function canvasTex(c){ const t = new THREE.CanvasTexture(c); t.anisotropy = 4; return t; }
+const MAX_ANISO = renderer.capabilities.getMaxAnisotropy();   // 비스듬히 볼 때 창문·벽 무늬가 뭉개지지 않게
+function canvasTex(c){ const t = new THREE.CanvasTexture(c); t.anisotropy = MAX_ANISO; return t; }
 function tex(draw, w=256, h=256){
   const rects = [], c = document.createElement('canvas'); c.width = w; c.height = h;
   const g = c.getContext('2d'); g.scale(w/128, h/128); draw(g, rects);
@@ -1243,8 +1245,12 @@ async function construct(s, osm){
   setupCrane();
   const [fx0,fx1,fz0,fz1] = extent.fence;
   const cx = (extent.minX+extent.maxX)/2, cz = (extent.minZ+extent.maxZ)/2, span = Math.max(extent.maxX-extent.minX, extent.maxZ-extent.minZ, 60);
-  controls.target.set(cx, extent.h*0.3, cz);
-  camera.position.set(cx + span*0.65, extent.h + span*0.45, cz + span*0.95);
+  // 처음 시점: 본관 정면을 가까이 (건물 디테일이 보이게)
+  const mb = s.buildings.find(b => b.type==='main') || s.buildings[0];
+  if(mb){ const ob = mb.obb || PG.obb(mb.ring), [fx, fz] = fieldCenter(s), dx = fx - ob.cx, dz = fz - ob.cz, dl = Math.hypot(dx, dz) || 1, dist = Math.max(45, ob.L*0.9), h = mb.floors*(FHN+SL);
+    controls.target.set(ob.cx, h*0.45, ob.cz);
+    camera.position.set(ob.cx + dx/dl*dist + dz/dl*dist*0.45, h + dist*0.4, ob.cz + dz/dl*dist - dx/dl*dist*0.45); }
+  else { controls.target.set(cx, extent.h*0.3, cz); camera.position.set(cx + span*0.65, extent.h + span*0.45, cz + span*0.95); }
   controls.maxDistance = Math.max(300, span*4);
   const sc = sun.shadow.camera, R = Math.max(fx1-fx0, fz1-fz0)*0.6 + 30;
   Object.assign(sc, {left:-R, right:R, top:R, bottom:-R, far:R*3+150}); sc.updateProjectionMatrix();
