@@ -273,9 +273,8 @@ const T_ = {
   stair:(p) => tex((g,r) => { wallBase(g,p.wall,p.mat); frameBox(g,p.frame,42,4,44,120); glass(g,r,46,8,36,112); g.fillStyle=p.frame; g.fillRect(46,62,36,3); }),
   plain:(p) => tex((g) => wallBase(g,p.wall,p.mat)),
   roofTop:(p) => tex((g) => { g.fillStyle = p.roof; g.fillRect(0,0,128,128);   // 옥상 방수 도장: 이음매 + 얼룩 + 배수구
-    for(let i=0;i<6;i++){ const x = Math.random()*128, y = Math.random()*128, r = 15 + Math.random()*30, gr = g.createRadialGradient(x,y,0,x,y,r);
-      gr.addColorStop(0,'rgba(0,0,0,.08)'); gr.addColorStop(1,'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect(x-r,y-r,r*2,r*2); }
-    g.fillStyle = 'rgba(255,255,255,.08)'; g.fillRect(0,63,128,1.5); g.fillRect(63,0,1.5,128);
+    for(let i=0;i<3;i++){ const x = 30 + Math.random()*68, y = 30 + Math.random()*68, r = 10 + Math.random()*18, gr = g.createRadialGradient(x,y,0,x,y,r);
+      gr.addColorStop(0,'rgba(0,0,0,.04)'); gr.addColorStop(1,'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect(x-r,y-r,r*2,r*2); }
     for(let i=0;i<500;i++){ g.fillStyle = `rgba(0,0,0,${Math.random()*0.05})`; g.fillRect(Math.random()*128, Math.random()*128, 1, 1); }
     if(Math.random()<.5){ g.fillStyle = '#3a3d40'; g.beginPath(); g.arc(20+Math.random()*88, 20+Math.random()*88, 2.5, 0, 7); g.fill(); } }),
   concrete:() => tex((g) => { g.fillStyle = '#9a9a96'; g.fillRect(0,0,128,128);
@@ -340,7 +339,7 @@ function inB(b, x, z, pad){
 function nearB(b, x, z, m){ return PG.inside(b.ring, x, z) || PG.edgeDist(b.ring, x, z) < m; }
 
 /* ---------- 학교 사양 (단위: 실제 미터, 축척 1:1) ---------- */
-const S = 1.0;
+const S = 1.6;   // 학교·지도를 실제보다 1.6배 크게 (차·나무·폭탄은 원래 크기)
 const hexOk = c => typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c) ? c : null;
 function hash(s){ let h = 2166136261; for(const ch of String(s)){ h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } return h>>>0; }
 function rng(seed){ return () => (seed = (seed*1664525+1013904223)>>>0) / 4294967296; }
@@ -607,7 +606,8 @@ const m4 = new THREE.Matrix4(), vP = new THREE.Vector3(), vS = new THREE.Vector3
 function clearAll(){
   for(const b of blocks) if(b.on) world.removeBody(b.body);
   grid = new Map(); active = new Set();
-  for(const im of ims){ scene.remove(im); if(im.dispose) im.dispose(); }
+  for(const im of ims){ scene.remove(im); im.geometry.dispose(); if(im.dispose) im.dispose(); }
+  clearFx();
   blocks = []; ims = [];
   while(env.children.length){ const c = env.children.pop(); c.traverse(o => { if(o.geometry && o.geometry!==unitBox && o.geometry!==unitCyl) o.geometry.dispose(); if(o.dispose && o.isInstancedMesh) o.dispose(); }); }
 }
@@ -631,11 +631,18 @@ async function createBlocks(list, s, onProg){
     if(d.sill) (d.decos = d.decos || []).unshift({k:'sill', o:[0, -d.sy/2 + 0.3, d.sill*(d.sz/2 + 0.1)], s:[d.sx*0.92, 0.1, 0.2]});
     for(const x of d.decos || []) x.gk = x.k==='sill' ? want(pk + '|sill', unitBox, M.trim) : want('deco|' + x.k, (x.k==='pipe' || x.k==='vent') ? unitCyl : unitBox, decoMat(x.k));
   }
-  for(const g of groups.values()){
-    g.im = new THREE.InstancedMesh(g.geo, g.mat, g.n);
+  for(const [key, g] of groups){
+    const isBlock = !key.startsWith('deco|') && !key.endsWith('|sill');
+    const cap = g.n + (isBlock ? Math.min(Math.ceil(g.n*1.4) + 16, 2500) : 0);   // 부서질 때 생기는 조각용 예비 칸
+    const geo = g.geo.clone();
+    if(isBlock){ const fo = new THREE.InstancedBufferAttribute(new Float32Array(cap*3), 3), fs = new THREE.InstancedBufferAttribute(new Float32Array(cap*3).fill(1), 3);
+      fo.setUsage(THREE.DynamicDrawUsage); fs.setUsage(THREE.DynamicDrawUsage); geo.setAttribute('iuo', fo); geo.setAttribute('ius', fs);
+      [].concat(g.mat).forEach(patchFrac); }
+    g.im = new THREE.InstancedMesh(geo, g.mat, cap);
     g.im.castShadow = g.im.receiveShadow = true; g.im.frustumCulled = false;
     g.im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    for(let i=0;i<g.n;i++) g.im.setColorAt(i, WHITE);   // 같은 재질을 쓰는 모든 묶음에 색 속성을 맞춰 둠
+    for(let i=0;i<cap;i++) g.im.setColorAt(i, WHITE);   // 같은 재질을 쓰는 모든 묶음에 색 속성을 맞춰 둠
+    g.im.userData = {used:0, cap, block:isBlock};
     scene.add(g.im); ims.push(g.im);
   }
   for(let i=0;i<list.length;i++){
@@ -645,16 +652,68 @@ async function createBlocks(list, s, onProg){
     qTmp.setFromEuler(eTmp.set(d.tilt, d.yaw, 0, 'YXZ'));
     body.position.set(d.x, d.y, d.z); body.quaternion.set(qTmp.x, qTmp.y, qTmp.z, qTmp.w);
     body.allowSleep = true; body.sleepSpeedLimit = 0.5; body.sleepTimeLimit = 0.4;
-    const b = {body, im:g.im, idx:g.used++, sx:d.sx, sy:d.sy, sz:(d.m==='tank'?d.sx:d.sz), ox:d.x, oy:d.y, oz:d.z, on:false, i:blocks.length};
+    const b = {body, im:g.im, idx:g.used++, sx:d.sx, sy:d.sy, sz:(d.m==='tank'?d.sx:d.sz), ox:d.x, oy:d.y, oz:d.z, on:false, i:blocks.length,
+      fo:[0,0,0], fs:[1,1,1], col:d.pal.wall, cyl:d.m==='tank'};
     gridAdd(b);
     if(d.decos) b.decos = d.decos.map(x => { const g2 = groups.get(x.gk); return {im:g2.im, idx:g2.used++, o:x.o, s:x.s}; });
     setInst(b); blocks.push(b);
-    g.im.setColorAt(b.idx, tintTmp.setScalar(0.95 + rnd()*0.07));   // 블록마다 아주 살짝 다른 밝기 (낡은 느낌)
     if(i%120===0){ onProg(i, list.length); await nextFrame(); }
   }
+  for(const g of groups.values()){ g.im.userData.used = g.used; g.im.count = g.used; }
   for(const im of ims){ im.instanceMatrix.needsUpdate = true; im.userData.dirty = false; if(im.instanceColor) im.instanceColor.needsUpdate = true; }
 }
-const tintTmp = new THREE.Color(), WHITE = new THREE.Color(1,1,1);
+// 조각마다 원래 블록 텍스처의 해당 부분만 보이게 (창문이 조각마다 통째로 반복되지 않게)
+const patchedFrac = new WeakSet();
+function patchFrac(m){
+  if(!m || !m.map || patchedFrac.has(m)) return; patchedFrac.add(m);
+  m.onBeforeCompile = sh => {
+    sh.vertexShader = 'attribute vec3 iuo;\nattribute vec3 ius;\n' + sh.vertexShader.replace('#include <uv_vertex>', `#ifdef USE_UV
+  vec2 fo2; vec2 fs2;
+  if(abs(normal.x) > 0.5){ fo2 = vec2(normal.x > 0.0 ? 1.0 - iuo.z - ius.z : iuo.z, iuo.y); fs2 = ius.zy; }
+  else if(abs(normal.z) > 0.5){ fo2 = vec2(normal.z > 0.0 ? iuo.x : 1.0 - iuo.x - ius.x, iuo.y); fs2 = ius.xy; }
+  else { fo2 = vec2(iuo.x, normal.y > 0.0 ? 1.0 - iuo.z - ius.z : iuo.z); fs2 = ius.xz; }
+  vUv = (uvTransform * vec3(uv * fs2 + fo2, 1.0)).xy;
+#endif`);
+  };
+  m.customProgramCacheKey = () => 'frac-uv';
+}
+// 블록 하나를 불규칙한 조각 여러 개로 쪼갬 (덩어리가 깨지는 느낌)
+function fracture(b){
+  const ud = b.im.userData;
+  if(!ud || !ud.block || b.cyl) return [b];
+  const dims = [b.sx, b.sy, b.sz], order = [0,1,2].sort((p,q) => dims[q] - dims[p]);
+  if(dims[order[0]] < 1.6*S*0.6) return [b];
+  const cuts = [[0,1],[0,1],[0,1]];
+  cuts[order[0]] = dims[order[0]] > 4 ? [0, 0.2 + Math.random()*0.2, 0.55 + Math.random()*0.2, 1] : [0, 0.3 + Math.random()*0.4, 1];
+  if(dims[order[1]] > 1.4) cuts[order[1]] = [0, 0.3 + Math.random()*0.4, 1];
+  const segs = c => c.slice(0,-1).map((v,i) => [v, c[i+1]]);
+  const pieces = []; for(const ax of segs(cuts[0])) for(const ay of segs(cuts[1])) for(const az of segs(cuts[2])) pieces.push([ax, ay, az]);
+  if(pieces.length < 2 || ud.used + pieces.length - 1 > ud.cap) return [b];
+  if(!b.on) activate(b);
+  const p0 = b.body.position, q0 = b.body.quaternion, v0 = b.body.velocity.clone(), w0 = b.body.angularVelocity.clone();
+  const q = new THREE.Quaternion(q0.x, q0.y, q0.z, q0.w), base = new THREE.Vector3(p0.x, p0.y, p0.z);
+  world.removeBody(b.body); active.delete(b.i);
+  if(b.decos){ for(const d of b.decos){ d.im.setMatrixAt(d.idx, m4.makeScale(0,0,0)); d.im.userData.dirty = true; } b.decos = null; }
+  const geo = b.im.geometry, iuo = geo.getAttribute('iuo'), ius = geo.getAttribute('ius'), out = [];
+  pieces.forEach((pc, k) => {
+    const sz = pc.map((r, ax) => (r[1]-r[0])*dims[ax]);
+    const pos = new THREE.Vector3(...pc.map((r, ax) => ((r[0]+r[1])/2 - 0.5)*dims[ax])).applyQuaternion(q).add(base);
+    const fo = pc.map((r, ax) => b.fo[ax] + r[0]*b.fs[ax]), fs = pc.map((r, ax) => (r[1]-r[0])*b.fs[ax]);
+    const body = new CANNON.Body({mass:Math.max(0.5, sz[0]*sz[1]*sz[2]*2)});
+    body.addShape(new CANNON.Box(new CANNON.Vec3(Math.max(0.05, sz[0]/2-0.01), Math.max(0.05, sz[1]/2-0.01), Math.max(0.05, sz[2]/2-0.01))));
+    body.position.set(pos.x, pos.y, pos.z); body.quaternion.copy(q0); body.velocity.copy(v0); body.angularVelocity.copy(w0);
+    body.allowSleep = true; body.sleepSpeedLimit = 0.5; body.sleepTimeLimit = 0.4;
+    let nb;
+    if(k === 0){ nb = b; Object.assign(b, {body, sx:sz[0], sy:sz[1], sz:sz[2], fo, fs}); }
+    else { nb = {body, im:b.im, idx:ud.used++, sx:sz[0], sy:sz[1], sz:sz[2], ox:pos.x, oy:pos.y, oz:pos.z, on:false, i:blocks.length, fo, fs, col:b.col}; blocks.push(nb); }
+    iuo.setXYZ(nb.idx, fo[0], fo[1], fo[2]); ius.setXYZ(nb.idx, fs[0], fs[1], fs[2]);
+    nb.on = true; world.addBody(body); active.add(nb.i); body.wakeUp();
+    setInst(nb); out.push(nb);
+  });
+  b.im.count = ud.used; iuo.needsUpdate = ius.needsUpdate = true;
+  return out;
+}
+const WHITE = new THREE.Color(1,1,1);
 const nextFrame = () => new Promise(r => requestAnimationFrame(() => r()));
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
@@ -1083,11 +1142,11 @@ function buildOSMSurroundings(osm){
   for(const b of osm.bld){
     const A = Math.abs(PG.area(b.ring)), kind = osmKind(b.tags, A), col = pals[kind][Math.floor(r()*pals[kind].length)];
     const fl = b.levels || (kind==='apt' ? defFl.apt + Math.floor(r()*8) : kind==='villa' ? 3 + Math.floor(r()*3) : defFl[kind]);
-    const h = fl*3.0, key = kind + col; let k = buckets.get(key); if(!k) buckets.set(key, k = {kind, col, pos:[], uv:[], nrm:[]});
+    const h = fl*3.0*S, key = kind + col; let k = buckets.get(key); if(!k) buckets.set(key, k = {kind, col, pos:[], uv:[], nrm:[]});
     const ring = b.ring, tw = kind==='apt' ? 4.4 : kind==='office' ? 4 : 5; let acc = 0;
     for(let i=0;i<ring.length;i++){
       const a = ring[i], q = ring[(i+1)%ring.length], L = Math.hypot(q[0]-a[0], q[1]-a[1]); if(L < 0.01) continue;
-      const nx = (q[1]-a[1])/L, nz = -(q[0]-a[0])/L, u0 = acc/tw, u1 = (acc+L)/tw, v1 = h/3.0; acc += L;
+      const nx = (q[1]-a[1])/L, nz = -(q[0]-a[0])/L, u0 = acc/(tw*S), u1 = (acc+L)/(tw*S), v1 = h/(3.0*S); acc += L;
       k.pos.push(a[0],0,a[1], q[0],0,q[1], q[0],h,q[1],  a[0],0,a[1], q[0],h,q[1], a[0],h,a[1]);
       k.uv.push(u0,0, u1,0, u1,v1,  u0,0, u1,v1, u0,v1);
       for(let j=0;j<6;j++) k.nrm.push(nx,0,nz);
@@ -1229,16 +1288,37 @@ const ETA = {
 
 const LIMIT = 10000;
 let curOSM = null;
-async function construct(s, osm){
+function scaleSpec(src, k){
+  const s = JSON.parse(JSON.stringify(src, (key, v) => key==='obb' ? undefined : v));
+  const R = r => r.map(p => [p[0]*k, p[1]*k]);
+  for(const b of s.buildings){ b.ring = R(b.ring); b.holes = (b.holes||[]).map(R); }
+  if(s.boundary) s.boundary = R(s.boundary);
+  for(const f of s.fields || []) f.ring = R(f.ring);
+  if(s.field) for(const q of ['x','z','length','width']) s.field[q] *= k;
+  for(const o of (s.campus||[]).concat(s.surroundings||[])) for(const q of ['x','z','length','depth']) o[q] *= k;
+  return s;
+}
+function scaleOSM(src, k){
+  const R = r => r.map(p => [p[0]*k, p[1]*k]);
+  return Object.assign({}, src, {boundary:src.boundary && R(src.boundary),
+    bld:src.bld.map(b => Object.assign({}, b, {ring:R(b.ring)})), roads:src.roads.map(r => Object.assign({}, r, {pts:R(r.pts), w:r.w*k})),
+    greens:src.greens.map(g => Object.assign({}, g, {ring:R(g.ring)})), waters:src.waters.map(R),
+    waterLines:src.waterLines.map(w => Object.assign({}, w, {pts:R(w.pts), w:w.w*k}))});
+}
+async function construct(sIn, osmIn){
+  const s0 = sIn, s = scaleSpec(sIn, S), osm = osmIn && scaleOSM(osmIn, S);
   $('load').classList.add('show'); $('lname').textContent = s.displayName + ' 공사 중';
   step(3); prog(0.4, '블록 설계 중…');
   try { await document.fonts.load('400 40px "Black Han Sans"'); } catch(e){}
-  clearAll(); disposeMats(); spec = s; rnd = rng(hash(s.key || s.displayName));
+  clearAll(); disposeMats(); spec = s0; rnd = rng(hash(s.key || s.displayName));
+  for(const b of s0.buildings) b.obb = PG.obb(b.ring);
+  // 설계는 실제 미터로 하고, 결과 블록을 통째로 S배 키움
+  const o = {bay:2.6, tile:3.4, split:2}; let list = plan(s0, o);
+  if(list.length > LIMIT){ o.split = 1; list = plan(s0, o); }
+  if(list.length > LIMIT){ o.split = 0; list = plan(s0, o); }
+  while(list.length > LIMIT && o.bay < 6){ o.bay += 0.5; o.tile += 1; list = plan(s0, o); }
+  for(const d of list){ for(const q of ['x','y','z','sx','sy','sz']) d[q] *= S; for(const x of d.decos || []){ x.o = x.o.map(v => v*S); x.s = x.s.map(v => v*S); } }
   for(const b of s.buildings) b.obb = PG.obb(b.ring);
-  const o = {bay:2.6, tile:3.4, split:2}; let list = plan(s, o);
-  if(list.length > LIMIT){ o.split = 1; list = plan(s, o); }
-  if(list.length > LIMIT){ o.split = 0; list = plan(s, o); }
-  while(list.length > LIMIT && o.bay < 6){ o.bay += 0.5; o.tile += 1; list = plan(s, o); }
   extent = {minX:Infinity,maxX:-Infinity,minZ:Infinity,maxZ:-Infinity,h:0};
   for(const d of list){ const r = Math.max(d.sx, d.sz)/2;
     extent.minX = Math.min(extent.minX, d.x-r); extent.maxX = Math.max(extent.maxX, d.x+r);
@@ -1257,7 +1337,7 @@ async function construct(s, osm){
   const cx = (extent.minX+extent.maxX)/2, cz = (extent.minZ+extent.maxZ)/2, span = Math.max(extent.maxX-extent.minX, extent.maxZ-extent.minZ, 60);
   // 처음 시점: 본관 정면을 가까이 (건물 디테일이 보이게)
   const mb = s.buildings.find(b => b.type==='main') || s.buildings[0];
-  if(mb){ const ob = mb.obb || PG.obb(mb.ring), [fx, fz] = fieldCenter(s), dx = fx - ob.cx, dz = fz - ob.cz, dl = Math.hypot(dx, dz) || 1, dist = Math.max(45, ob.L*0.9), h = mb.floors*(FHN+SL);
+  if(mb){ const ob = mb.obb || PG.obb(mb.ring), [fx, fz] = fieldCenter(s), dx = fx - ob.cx, dz = fz - ob.cz, dl = Math.hypot(dx, dz) || 1, dist = Math.max(60, ob.L*0.9), h = mb.floors*(FHN+SL)*S;
     controls.target.set(ob.cx, h*0.45, ob.cz);
     camera.position.set(ob.cx + dx/dl*dist + dz/dl*dist*0.45, h + dist*0.4, ob.cz + dz/dl*dist - dx/dl*dist*0.45); }
   else { controls.target.set(cx, extent.h*0.3, cz); camera.position.set(cx + span*0.65, extent.h + span*0.45, cz + span*0.95); }
@@ -1511,8 +1591,12 @@ function plantBomb(p){
   scene.add(m); effects.push({type:'fuse', mesh:m, t:0});
 }
 function explode(p){
-  const R = 11, PW = 32, c = new CANNON.Vec3(p.x, p.y, p.z);
+  const R = 14, PW = 32, c = new CANNON.Vec3(p.x, p.y, p.z);
   for(const b of near(p.x, p.y, p.z, R+3)) activate(b);
+  const hit = [], cols = [];
+  for(const i of active){ const b = blocks[i]; if(b.body.position.distanceTo(c) < R*0.7) hit.push(b); }
+  for(const b of hit){ cols.push(b.col); fracture(b); }
+  spawnDust(p, 28, 1); spawnDebris(p, 140, cols.length ? cols : ['#9a9893'], 1);
   for(const i of active){
     const b = blocks[i], d = b.body.position.vsub(c), dist = d.length();
     if(dist < R){
@@ -1526,9 +1610,55 @@ function explode(p){
   fl.position.copy(p); scene.add(fl); effects.push({type:'flash', mesh:fl, t:0});
 }
 
+/* ---------- 잔해 · 먼지 ---------- */
+const DEB_N = 1200, debris = [];
+const debIM = new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial({roughness:.95, envMapIntensity:.3}), DEB_N);
+debIM.castShadow = true; debIM.frustumCulled = false; debIM.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+for(let i=0;i<DEB_N;i++) debIM.setColorAt(i, WHITE);   // 색 버퍼를 전체 크기로 먼저 만든 뒤
+debIM.count = 0;
+scene.add(debIM);
+const dustTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'), gr = g.createRadialGradient(32,32,0,32,32,32);
+  gr.addColorStop(0,'rgba(255,255,255,1)'); gr.addColorStop(.5,'rgba(255,255,255,.45)'); gr.addColorStop(1,'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(0,0,64,64);
+  const t = new THREE.CanvasTexture(c); return t; })();
+const dusts = [];
+function spawnDebris(p, n, cols, power){
+  for(let i=0;i<n;i++){
+    if(debris.length >= DEB_N) debris.shift();
+    const a = Math.random()*Math.PI*2, up = 0.3 + Math.random()*0.9, sp = (6 + Math.random()*16)*power;
+    debris.push({x:p.x + (Math.random()-.5)*3, y:p.y + (Math.random()-.5)*2, z:p.z + (Math.random()-.5)*3,
+      vx:Math.cos(a)*sp*(1-up*0.5), vy:sp*up, vz:Math.sin(a)*sp*(1-up*0.5), r:new THREE.Euler(Math.random()*6, Math.random()*6, 0), w:(Math.random()-.5)*12,
+      s:0.15 + Math.random()*Math.random()*0.9, life:5 + Math.random()*4, col:C(cols[Math.floor(Math.random()*cols.length)]).multiplyScalar(0.75 + Math.random()*0.3)});
+  }
+}
+function spawnDust(p, n, power){
+  for(let i=0;i<n;i++){
+    const m = new THREE.Sprite(new THREE.SpriteMaterial({map:dustTex, color:C(['#b9ab96','#a89c8a','#c7bdae'][i%3]), transparent:true, depthWrite:false, opacity:0}));
+    const a = Math.random()*Math.PI*2, sp = (1 + Math.random()*5)*power;
+    m.position.set(p.x + (Math.random()-.5)*4, p.y + Math.random()*2, p.z + (Math.random()-.5)*4);
+    scene.add(m); dusts.push({m, vx:Math.cos(a)*sp, vy:0.6 + Math.random()*2.2, vz:Math.sin(a)*sp, t:0, life:3 + Math.random()*3, s0:(3 + Math.random()*4)*power, s1:(12 + Math.random()*12)*power});
+  }
+}
+function updateFx(dt){
+  for(let i=debris.length-1; i>=0; i--){
+    const d = debris[i]; d.life -= dt; if(d.life <= 0){ debris.splice(i,1); continue; }
+    d.vy -= 9.8*dt; d.x += d.vx*dt; d.y += d.vy*dt; d.z += d.vz*dt;
+    if(d.y < d.s/2){ d.y = d.s/2; d.vy = Math.abs(d.vy) > 1.5 ? -d.vy*0.25 : 0; d.vx *= 0.55; d.vz *= 0.55; d.w *= 0.5; }
+    d.r.x += d.w*dt; d.r.y += d.w*0.7*dt;
+  }
+  debris.forEach((d, i) => { const k = Math.min(1, d.life); debIM.setMatrixAt(i, m4.compose(vP.set(d.x, d.y, d.z), qTmp.setFromEuler(d.r), vS.set(d.s*k, d.s*0.7*k, d.s*0.9*k))); debIM.setColorAt(i, d.col); });
+  debIM.count = debris.length; debIM.instanceMatrix.needsUpdate = true; if(debIM.instanceColor) debIM.instanceColor.needsUpdate = true;
+  for(let i=dusts.length-1; i>=0; i--){
+    const d = dusts[i]; d.t += dt; const u = d.t/d.life;
+    if(u >= 1){ scene.remove(d.m); d.m.material.dispose(); dusts.splice(i,1); continue; }
+    d.m.position.x += d.vx*dt; d.m.position.y += d.vy*dt; d.m.position.z += d.vz*dt; d.vx *= 0.985; d.vz *= 0.985; d.vy *= 0.99;
+    d.m.scale.setScalar(d.s0 + (d.s1 - d.s0)*Math.sqrt(u)); d.m.material.opacity = Math.min(1, u*8)*(1-u)*0.6;
+  }
+}
+function clearFx(){ debris.length = 0; debIM.count = 0; for(const d of dusts){ scene.remove(d.m); d.m.material.dispose(); } dusts.length = 0; }
+
 /* ---------- 크레인 ---------- */
 let anchor = null, ball = null, ballMesh = null, cable = null, craneG = null, ax = 0, az = 0;
-const ballR = 3, CABLE = 17;
+const ballR = 3.6, CABLE = 22;
 function setupCrane(){
   if(ball){ world.removeBody(ball); world.removeBody(anchor); scene.remove(ballMesh, cable, craneG); }
   world.constraints.slice().forEach(c => world.removeConstraint(c));
@@ -1536,7 +1666,7 @@ function setupCrane(){
   ax = (extent.minX+extent.maxX)/2; az = extent.maxZ + 12;
   anchor = new CANNON.Body({mass:0, type:CANNON.Body.KINEMATIC}); anchor.position.set(ax, H, az);
   anchor.collisionResponse = false; world.addBody(anchor);
-  ball = new CANNON.Body({mass:1600, linearDamping:0.02}); ball.addShape(new CANNON.Sphere(ballR));
+  ball = new CANNON.Body({mass:6000, linearDamping:0.02}); ball.addShape(new CANNON.Sphere(ballR));
   ball.position.set(ax, H-CABLE, az); ball.allowSleep = false; world.addBody(ball);
   world.addConstraint(new CANNON.DistanceConstraint(anchor, ball, CABLE));
   ballMesh = new THREE.Mesh(new THREE.SphereGeometry(ballR, 24, 16), new THREE.MeshStandardMaterial({color:C(0x2b2b2b), roughness:.35, metalness:.6}));
@@ -1570,7 +1700,7 @@ $('mBomb').addEventListener('click', () => setMode('bomb'));
 $('mCrane').addEventListener('click', () => setMode('crane'));
 
 /* ---------- 휴면 블록 관리: 건드려진 근처 블록만 물리 계산에 넣음 ---------- */
-const CELL = 6; let grid = new Map(), active = new Set();
+const CELL = 6*S; let grid = new Map(), active = new Set();
 const ck = (x, z) => Math.floor(x/CELL) + ',' + Math.floor(z/CELL);
 function gridAdd(b){ const k = ck(b.body.position.x, b.body.position.z); let a = grid.get(k); if(!a) grid.set(k, a = new Set()); a.add(b.i); b.cell = k; }
 function activate(b){
@@ -1593,22 +1723,29 @@ function wakeNear(){
   const movers = [];
   for(const i of active){ const b = blocks[i]; if(b.body.sleepState===0 && b.body.velocity.length() > 0.8){ movers.push(b.body.position); if(movers.length > 150) break; } }
   // 근처 휴면 블록을 물리 세계로 불러옴
-  for(const p of movers) for(const b of near(p.x, p.y, p.z, 5.2)) activate(b);
-  if(ball) for(const b of near(ball.position.x, ball.position.y, ball.position.z, ballR + 5)) activate(b);
+  for(const p of movers) for(const b of near(p.x, p.y, p.z, 5.2*S)) activate(b);
+  if(ball) for(const b of near(ball.position.x, ball.position.y, ball.position.z, ballR + 5*S)) activate(b);
+  if(ball && ball.velocity.length() > 5 && performance.now() - lastBallHit > 350){
+    const bp = ball.position, hits = [];
+    for(const i of active){ const b = blocks[i]; if(b.body.position.distanceTo(bp) < ballR + Math.max(b.sx, b.sy, b.sz)*0.55) hits.push(b); }
+    if(hits.length){ lastBallHit = performance.now(); const cols = hits.map(b => b.col);
+      for(const b of hits.slice(0, 12)) fracture(b);
+      const v = new THREE.Vector3(bp.x, bp.y, bp.z); spawnDust(v, 10, 0.6); spawnDebris(v, 40, cols, 0.6); }
+  }
   // 움직이는 블록 근처에서 자고 있는 블록 깨우기 (받침이 사라진 블록이 떠 있지 않게)
   if(movers.length){
     const ag = new Map();
     for(const i of active){ const b = blocks[i]; if(b.body.sleepState!==2) continue; const k = ck(b.body.position.x, b.body.position.z); let a = ag.get(k); if(!a) ag.set(k, a = []); a.push(b); }
     for(const p of movers){ const ix = Math.floor(p.x/CELL), iz = Math.floor(p.z/CELL);
       for(let dx=-1; dx<=1; dx++) for(let dz=-1; dz<=1; dz++){ const a = ag.get((ix+dx)+','+(iz+dz)); if(!a) continue;
-        for(const b of a) if(b.body.sleepState===2 && b.body.position.distanceTo(p) < 4.8) b.body.wakeUp(); } }
+        for(const b of a) if(b.body.sleepState===2 && b.body.position.distanceTo(p) < 4.8*S) b.body.wakeUp(); } }
   }
   return movers.length;
 }
 function sleepAll(){ for(const i of [...active]){ const b = blocks[i]; if(b.body.sleepState===2 && (!ball || b.body.position.distanceTo(ball.position) > ballR + 8)) deactivate(b); } }
 
 /* ---------- 루프 ---------- */
-let frame = 0, last = performance.now(), moving = 0;
+let frame = 0, last = performance.now(), moving = 0, lastBallHit = 0;
 function loop(now){
   const dt = Math.min(0.05, (now-last)/1000); last = now;
   if(ball){
@@ -1634,6 +1771,7 @@ function loop(now){
     ballMesh.position.copy(ball.position);
     cable.geometry.setFromPoints([new THREE.Vector3(ax, craneG.userData.H, az), ballMesh.position.clone()]);
   }
+  updateFx(dt);
   for(let i=effects.length-1; i>=0; i--){
     const e = effects[i]; e.t += dt;
     if(e.type==='fuse'){ e.mesh.scale.setScalar(1 + Math.sin(e.t*30)*0.15); if(e.t > 1){ scene.remove(e.mesh); explode(e.mesh.position.clone()); effects.splice(i,1); } }
