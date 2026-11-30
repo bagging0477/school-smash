@@ -219,7 +219,7 @@ const scene = new THREE.Scene();
   g.fillStyle = gr; g.fillRect(0,0,4,256); const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; scene.background = t; }
 scene.fog = new THREE.Fog(C(0xcfe4f2), 450, 1400);
 if(THREE.RoomEnvironment){ try { const pm = new THREE.PMREMGenerator(renderer); scene.environment = pm.fromScene(new THREE.RoomEnvironment(), 0.04).texture; } catch(e){} }
-const camera = new THREE.PerspectiveCamera(50, 1, 0.5, 2000);
+const camera = new THREE.PerspectiveCamera(50, 1, 1.5, 2000);
 camera.position.set(60, 45, 85);
 const controls = new THREE.OrbitControls(camera, cv);
 controls.target.set(0, 8, 0);
@@ -801,8 +801,14 @@ const courtTex = (() => { const t = repTex((g,w,h) => { g.fillStyle = '#3f7d6a';
   g.beginPath(); g.arc(6,h/2,36,-1.57,1.57); g.stroke(); g.beginPath(); g.arc(w-6,h/2,36,1.57,4.71); g.stroke(); }, 256, 140); t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping; return t; })();
 
 let trees = [], cars = [], occ = [];
+const layCache = new Map();
+function layered(mat, y){
+  const k = mat.uuid + ':' + y.toFixed(3); let m = layCache.get(k);
+  if(!m){ m = mat.clone(); m.polygonOffset = true; m.polygonOffsetFactor = -1; m.polygonOffsetUnits = -Math.round(2 + y*200); layCache.set(k, m); }
+  return m;
+}
 function flat(x, z, len, dep, rot, mat, y){
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(len, dep), mat);
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(len, dep), layered(mat, y||0.03));
   m.rotation.order = 'YXZ'; m.rotation.set(-Math.PI/2, rot||0, 0);
   m.position.set(x, y||0.03, z); m.receiveShadow = true; env.add(m); return m;
 }
@@ -867,12 +873,12 @@ function track(F){
   const shape = (w,h) => { const r = h/2, sh = new THREE.Shape(); sh.moveTo(-w/2+r,-h/2); sh.lineTo(w/2-r,-h/2); sh.absarc(w/2-r,0,r,-Math.PI/2,Math.PI/2); sh.lineTo(-w/2+r,h/2); sh.absarc(-w/2+r,0,r,Math.PI/2,Math.PI*1.5); return sh; };
   const W = F.length, H = F.width, g = new THREE.Group();
   if(F.track){
-    const outer = new THREE.Mesh(new THREE.ShapeGeometry(shape(W,H), 48), envM('#b9573e')); outer.rotation.x = -Math.PI/2; outer.position.y = 0.04; outer.receiveShadow = true; g.add(outer);
-    const inner = new THREE.Mesh(new THREE.ShapeGeometry(shape(W-14,H-14), 48), envM(F.turf ? '#4f8f45' : '#c8ab7d')); inner.rotation.x = -Math.PI/2; inner.position.y = 0.05; inner.receiveShadow = true; g.add(inner);
+    const outer = new THREE.Mesh(new THREE.ShapeGeometry(shape(W,H), 48), layered(envM('#b9573e'), 0.16 + (F.y||0))); outer.rotation.x = -Math.PI/2; outer.position.y = 0.04; outer.receiveShadow = true; g.add(outer);
+    const inner = new THREE.Mesh(new THREE.ShapeGeometry(shape(W-14,H-14), 48), layered(envM(F.turf ? '#4f8f45' : '#c8ab7d'), 0.17 + (F.y||0))); inner.rotation.x = -Math.PI/2; inner.position.y = 0.05; inner.receiveShadow = true; g.add(inner);
     const lm = new THREE.LineBasicMaterial({color:0xffffff});
     for(const k of [1.5,3,4.5,6]){ const pts = shape(W-k*2, H-k*2).getPoints(56).map(p => new THREE.Vector3(p.x, 0.07, -p.y)); g.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), lm)); }
   } else {
-    const f = new THREE.Mesh(new THREE.PlaneGeometry(W, H), envM(F.turf ? '#4f8f45' : '#c8ab7d')); f.rotation.x = -Math.PI/2; f.position.y = 0.05; f.receiveShadow = true; g.add(f);
+    const f = new THREE.Mesh(new THREE.PlaneGeometry(W, H), layered(envM(F.turf ? '#4f8f45' : '#c8ab7d'), 0.17 + (F.y||0))); f.rotation.x = -Math.PI/2; f.position.y = 0.05; f.receiveShadow = true; g.add(f);
   }
   const lm = new THREE.LineBasicMaterial({color:0xffffff}), iw = F.track ? W-H : W*0.8, ih = F.track ? H-18 : H*0.8;
   const rect = [[-iw/2,-ih/2],[iw/2,-ih/2],[iw/2,ih/2],[-iw/2,ih/2]].map(([a,b]) => new THREE.Vector3(a,0.08,b));
@@ -1258,13 +1264,18 @@ function osmKind(t, A){
   if(/^(house|detached|semidetached_house|terrace|hut|garage|garages|shed)$/.test(b)) return 'house';
   return A > 900 ? 'office' : 'villa';
 }
-function buildOSMSurroundings(osm){
+function buildOSMSurroundings(osm, s){
+  const fe = extent.fence || [0,0,0,0];
+  const inCampus = (x, z) => s && s.boundary ? PG.inside(s.boundary, x, z) : (x > fe[0] && x < fe[1] && z > fe[2] && z < fe[3]);
+  const sRings = s ? s.buildings.map(b => b.ring).filter(Boolean) : [];
+  const hitsSchool = ring => sRings.some(sr => ring.some(p => PG.inside(sr, p[0], p[1]) || PG.edgeDist(sr, p[0], p[1]) < 1.5*S) || sr.some(p => PG.inside(ring, p[0], p[1])));
   const r = rng(hash(osm.center.lat.toFixed(5) + osm.center.lon.toFixed(5)));
   const pals = {apt:['#eeeae2','#e6e1d6','#dcd6ca'], villa:['#e2d6c4','#d9cbb8','#c9b8a6','#b8786a','#d4c2a0','#e8e0d0'], shop:['#e8e2d6','#d6d0c4','#cfc6b6'], office:['#c9ced3','#d8d8d2','#b9c2c9'], house:['#e7dccb','#c9a98a','#d8c9b0']};
   const defFl = {apt:15, villa:4, shop:3, office:6, house:2};
   const buckets = new Map(), roofPos = [], roofNrm = [], roofCol = [];
   const bb = [];
   for(const b of osm.bld){
+    { const [qx, qz] = PG.centroid(b.ring); if(inCampus(qx, qz) || hitsSchool(b.ring)) continue; }   // 학교 건물과 겹치는 배경 건물은 안 지음
     const A = Math.abs(PG.area(b.ring)), kind0 = osmKind(b.tags, A), kind = /glass/.test(b.tags['building:material'] || '') ? 'office' : kind0;
     const col = tagColor(b.tags['building:colour']) || matColor(b.tags['building:material']) || pals[kind0][Math.floor(r()*pals[kind0].length)];
     const rc = C(tagColor(b.tags['roof:colour']) || roofMatColor(b.tags['roof:material']) || (kind==='apt' ? '#7c8790' : '#8d9296'));
@@ -1298,6 +1309,7 @@ function buildOSMSurroundings(osm){
         const ox = -(q[1]-a[1])/L*rd.w/2, oz = (q[0]-a[0])/L*rd.w/2, ext = Math.min(rd.w/2, 3), ex = (q[0]-a[0])/L*ext, ez = (q[1]-a[1])/L*ext;
         const A0 = [a[0]-ex+ox, a[1]-ez+oz], A1 = [a[0]-ex-ox, a[1]-ez-oz], B0 = [q[0]+ex+ox, q[1]+ez+oz], B1 = [q[0]+ex-ox, q[1]+ez-oz];
         const u0 = acc/8, u1 = (acc+L)/8; acc += L;
+        if(inCampus((a[0]+q[0])/2, (a[1]+q[1])/2)) continue;   // 학교 안을 지나는 도로는 학교 바닥과 겹치니 생략
         pos.push(A0[0],y,A0[1], B1[0],y,B1[1], B0[0],y,B0[1],  A0[0],y,A0[1], A1[0],y,A1[1], B1[0],y,B1[1]);
         uv.push(u0,1, u1,0, u1,1,  u0,1, u0,0, u1,0); } }
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.computeVertexNormals(); return g; };
@@ -1310,10 +1322,11 @@ function buildOSMSurroundings(osm){
     for(let i=0;i<rd.pts.length-1;i++){ const a = rd.pts[i], q = rd.pts[i+1], L = Math.hypot(q[0]-a[0], q[1]-a[1]); if(L < 10) continue;
       const ux = (q[0]-a[0])/L, uz = (q[1]-a[1])/L, rot = Math.atan2(ux, uz);
       for(let t=6; t<L-4; t+=rd.major ? 16 : 26){
+        if(inCampus(a[0]+ux*t, a[1]+uz*t)) continue;
         if(r() < (rd.major ? 0.55 : 0.3)){ const lane = (r()<.5?-1:1)*rd.w/4; addCar(a[0]+ux*t - uz*lane, a[1]+uz*t + ux*lane, rot + (lane>0?0:Math.PI)); }
         if(rd.major) for(const sd of [-1,1]){ const x = a[0]+ux*t - uz*sd*(rd.w/2+2), z = a[1]+uz*t + ux*sd*(rd.w/2+2); if(!nearBld(x, z) && !(osm.boundary && PG.inside(osm.boundary, x, z))) addTree(x, z, 0.8); }
       } } }
-  for(const g of osm.greens){ flat2(g.ring, envM(g.kind==='wood' ? '#3f6e36' : g.kind==='pitch' ? '#5f9443' : '#6a9e4e'), 0.06);
+  for(const g of osm.greens){ if(inCampus(...PG.centroid(g.ring))) continue; flat2(g.ring, envM(g.kind==='wood' ? '#3f6e36' : g.kind==='pitch' ? '#5f9443' : '#6a9e4e'), 0.06);
     const A = Math.abs(PG.area(g.ring)), n = Math.min(60, Math.round(A/(g.kind==='wood' ? 60 : 250)));
     const ob = PG.obb(g.ring); for(let i=0;i<n;i++){ const lu = (r()-.5)*ob.L, lv = (r()-.5)*ob.D, c = Math.cos(ob.th), s = Math.sin(ob.th), x = ob.cx + lu*c - lv*s, z = ob.cz + lu*s + lv*c;
       if(PG.inside(g.ring, x, z) && !nearBld(x, z)) addTree(x, z); } }
@@ -1322,7 +1335,7 @@ function buildOSMSurroundings(osm){
 }
 function flat2(ring, mat, y){
   const shape = new THREE.Shape(ring.map(p => new THREE.Vector2(p[0], -p[1])));
-  const m = new THREE.Mesh(new THREE.ShapeGeometry(shape), mat); m.rotation.x = -Math.PI/2; m.position.y = y; m.receiveShadow = true; env.add(m); return m;
+  const m = new THREE.Mesh(new THREE.ShapeGeometry(shape), layered(mat, y)); m.rotation.x = -Math.PI/2; m.position.y = y; m.receiveShadow = true; env.add(m); return m;
 }
 
 
@@ -1478,7 +1491,7 @@ async function construct(sIn, osmIn){
   ETA.enter('env'); step(5); prog(0.82, '운동장과 교내 시설을 만드는 중…'); await nextFrame();
   buildCampus(s);
   step(6); prog(0.9, '주변 동네를 짓는 중…'); await nextFrame();
-  if(osm && osm.bld.length + osm.roads.length > 5){ buildOSMSurroundings(osm); finishInstanced(); }
+  if(osm && osm.bld.length + osm.roads.length > 5){ buildOSMSurroundings(osm, s); finishInstanced(); }
   else buildNeighborhood(s);
   setupCrane();
   const [fx0,fx1,fz0,fz1] = extent.fence;
