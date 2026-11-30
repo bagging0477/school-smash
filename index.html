@@ -394,9 +394,9 @@ function tagMat(v){ v = String(v||'').toLowerCase(); return /brick/.test(v) ? 'b
 const SCHOOL_LOOKS = [
   {wall:'#a5503a', band:'#e9e4da', roof:'#5f8a6a', trim:'#f1efe9', frame:'#eef0f2', base:'#7d6b5d', mat:'brick'},
   {wall:'#e9dcc0', band:'#9a5b3d', roof:'#5f8a6a', trim:'#f4f1ea', frame:'#eef0f2', base:'#8f8378', mat:'paint'},
-  {wall:'#dcdad4', band:'#3f6f9a', roof:'#6c8f7a', trim:'#f2f2ef', frame:'#e9edf0', base:'#9a948a', mat:'paint'},
+  {wall:'#dcdad4', band:'#3f6f9a', roof:'#5b8a68', trim:'#f2f2ef', frame:'#e9edf0', base:'#9a948a', mat:'paint'},
   {wall:'#efe6d2', band:'#5d8a52', roof:'#5f8a6a', trim:'#f6f3ea', frame:'#eef0f2', base:'#a08f78', mat:'paint'},
-  {wall:'#c9c3b8', band:'#a5503a', roof:'#6a7f8f', trim:'#efede8', frame:'#e9edf0', base:'#8a8278', mat:'stone'}];
+  {wall:'#c9c3b8', band:'#a5503a', roof:'#6a9474', trim:'#efede8', frame:'#e9edf0', base:'#8a8278', mat:'stone'}];
 function palOf(raw, seed){ const p = raw.palette || {}, d = SCHOOL_LOOKS[hash(seed || raw.displayName || '') % SCHOOL_LOOKS.length];
   return {wall:hexOk(p.wall)||d.wall, band:hexOk(p.band)||d.band, roof:hexOk(p.roof)||d.roof, trim:hexOk(p.trim)||d.trim, frame:hexOk(p.frame)||d.frame, base:hexOk(p.base)||d.base, mat:matOk(p.material)||d.mat}; }
 function attrs(b, a, palette){
@@ -1384,6 +1384,41 @@ async function construct(sIn, osmIn){
   $('load').classList.remove('show'); $('hint').textContent = '';
 }
 
+/* ---------- 사진에서 실제 건물 색 뽑기 (AI 없이) ---------- */
+function photoPalette(list){
+  const pts = [];
+  for(const p of list){ if(!p.px) continue;
+    for(let i=0;i<p.px.length;i+=4*3){
+      const r = p.px[i], g = p.px[i+1], b = p.px[i+2], v = (r+g+b)/3, row = Math.floor(i/4/80);
+      if(v < 35 || v > 245) continue;                                   // 너무 어둡거나 하얀 반사
+      if(b > r + 18 && b >= g && (v > 120 || row < 28)) continue;       // 하늘
+      if(g > r + 12 && g > b + 6) continue;                             // 나무·잔디
+      pts.push([r, g, b]); } }
+  if(pts.length < 200) return null;
+  const K = 5; let cs = []; for(let k=0;k<K;k++) cs.push(pts[Math.floor((k + 0.5)/K*pts.length)].slice());
+  let lab = new Int32Array(pts.length);
+  for(let it=0; it<10; it++){
+    const sum = cs.map(() => [0,0,0,0]);
+    pts.forEach((q, i) => { let best = 0, bd = 1e9; cs.forEach((c, k) => { const d = (q[0]-c[0])**2 + (q[1]-c[1])**2 + (q[2]-c[2])**2; if(d < bd){ bd = d; best = k; } }); lab[i] = best; const t = sum[best]; t[0]+=q[0]; t[1]+=q[1]; t[2]+=q[2]; t[3]++; });
+    cs = cs.map((c, k) => sum[k][3] ? [sum[k][0]/sum[k][3], sum[k][1]/sum[k][3], sum[k][2]/sum[k][3]] : c);
+  }
+  const cnt = cs.map((_, k) => 0); for(const l of lab) cnt[l]++;
+  const order = cs.map((c, k) => ({c, n:cnt[k]})).sort((a, b) => b.n - a.n);
+  const hex = c => '#' + c.map(v => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2,'0')).join('');
+  const sat = c => { const mx = Math.max(...c), mn = Math.min(...c); return mx ? (mx - mn)/mx : 0; };
+  const wall = order[0].c;
+  // 띠 색: 벽과 가장 대비되는(충분히 넓은) 색
+  const cand = order.slice(1).filter(o => o.n > pts.length*0.05);
+  const band = cand.length ? cand.reduce((a, b) => (Math.hypot(...b.c.map((v,i)=>v-wall[i])) + sat(b.c)*80) > (Math.hypot(...a.c.map((v,i)=>v-wall[i])) + sat(a.c)*80) ? b : a).c : wall.map(v => v*0.7);
+  const [r, g, b] = wall, hue = Math.atan2(Math.sqrt(3)*(g - b), 2*r - g - b)*180/Math.PI, lum = (r+g+b)/3;
+  const mat = sat(wall) > 0.28 && hue > -10 && hue < 40 && lum > 60 && lum < 150 ? 'brick' : sat(wall) < 0.08 && lum < 170 ? 'concrete' : 'paint';
+  return {wall:hex(wall), band:hex(band), base:hex(wall.map(v => v*0.72)), mat};
+}
+function applyPhotoColors(s, pp){
+  Object.assign(s.palette, {wall:pp.wall, band:pp.band, base:pp.base, mat:pp.mat});
+  for(const b of s.buildings){ b.pal = Object.assign({}, b.pal, {wall:pp.wall, band:pp.band, mat:pp.mat}); b.base = pp.base; }
+}
+
 /* ---------- 사진 첨부 ---------- */
 let photos = [];
 $('photos').addEventListener('change', async e => {
@@ -1394,7 +1429,8 @@ $('photos').addEventListener('change', async e => {
       const c = document.createElement('canvas'); c.width = Math.round(bmp.width*k); c.height = Math.round(bmp.height*k);
       c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
       const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
-      photos.push({blob, b64:c.toDataURL('image/jpeg', 0.85).split(',')[1]});
+      const sm = document.createElement('canvas'); sm.width = sm.height = 80; const sg = sm.getContext('2d'); sg.drawImage(bmp, 0, 0, 80, 80);
+      photos.push({blob, b64:c.toDataURL('image/jpeg', 0.85).split(',')[1], px:sg.getImageData(0, 0, 80, 80).data});
     } catch(err){}
   }
   $('pc').textContent = photos.length ? photos.length + '장' : '';
@@ -1558,6 +1594,7 @@ async function makeSchool(name, force){
     if(best && !force){ s = best.spec; by = 'saved'; cur.idx = 0; ETA.rest(['build','env']); }
     else {
       const r = await design(name, key, osm, best && best.count && best.sum/best.count >= 3.5 ? best : null); s = r.spec; by = r.by; errs = (mapErr ? [mapErr] : []).concat(r.errs || []);
+      if(s && photos.length && by!=='claude' && by!=='gemini'){ const pp = photoPalette(photos); if(pp){ applyPhotoColors(s, pp); errs.push('색: 첨부 사진에서 뽑음'); } }
       if(!s){
         $('load').classList.remove('show'); ETA.stop();
         $('st').textContent = '학교를 지을 수 없어요. 실제 지도와 AI를 둘 다 쓸 수 없었어요 — ' + errs.join(' / ') + '. GitHub Pages 버전에서 열거나, AI 설정에 Gemini 키를 넣어 주세요.';
@@ -1645,12 +1682,13 @@ function vnoise3(x, y, z){            // 부드러운 3D 값 노이즈 (구멍 �
   return L(L(L(h(xi,yi,zi), h(xi+1,yi,zi), u), L(h(xi,yi+1,zi), h(xi+1,yi+1,zi), u), v),
            L(L(h(xi,yi,zi+1), h(xi+1,yi,zi+1), u), L(h(xi,yi+1,zi+1), h(xi+1,yi+1,zi+1), u), v), w);
 }
-function bldMaterial(b, H, FHs){
+function bldMaterial(b, H, FHs, fdir){
   const p = b.pal, base = b.base || p.wall;
-  const m = new THREE.MeshStandardMaterial({roughness:.85, metalness:0, envMapIntensity:.5});
+  const m = new THREE.MeshStandardMaterial({roughness:.9, metalness:0, envMapIntensity:.35});
   const U = {uWall:{value:C(p.wall)}, uBand:{value:C(p.band)}, uBase:{value:C(base)}, uRoof:{value:C(p.roof)}, uFrame:{value:C(p.frame)}, uTrim:{value:C(p.trim)},
     uFH:{value:FHs}, uBay:{value:2.6*S}, uTop:{value:H}, uMat:{value:p.mat==='brick' ? 1 : p.mat==='stone' ? 2 : p.mat==='concrete' ? 3 : 0},
-    uWin:{value:(b.type==='gym'||b.type==='hall') ? 2 : b.type==='stair' ? 3 : 0}, uScale:{value:S}, uAx:{value:new THREE.Vector2(Math.cos(b.obb.th), Math.sin(b.obb.th))}};
+    uWin:{value:(b.type==='gym'||b.type==='hall') ? 2 : b.type==='stair' ? 3 : 0}, uScale:{value:S}, uAx:{value:new THREE.Vector2(Math.cos(b.obb.th), Math.sin(b.obb.th))},
+    uFdir:{value:fdir}, uMod:{value:2 + hash(b.id + 'm') % 3}, uSeedB:{value:(hash(b.id + 's') % 997)/97}, uCorr:{value:b.type==='corridor' ? 1 : 0}, uElong:{value:(b.obb.L/b.obb.D > 1.8 && b.ring.length <= 6) ? 1 : 0}};
   m.onBeforeCompile = sh => {
     Object.assign(sh.uniforms, U);
     sh.vertexShader = 'attribute float carve;\nvarying vec3 vWPos;\nvarying vec3 vWNrm;\nvarying float vCarve;\n' + sh.vertexShader.replace('#include <worldpos_vertex>',
@@ -1658,6 +1696,7 @@ function bldMaterial(b, H, FHs){
     sh.fragmentShader = `varying vec3 vWPos;\nvarying vec3 vWNrm;\nvarying float vCarve;
 uniform vec3 uWall; uniform vec3 uBand; uniform vec3 uBase; uniform vec3 uRoof; uniform vec3 uFrame; uniform vec3 uTrim;
 uniform float uFH; uniform float uBay; uniform float uTop; uniform float uMat; uniform float uWin; uniform float uScale; uniform vec2 uAx;
+uniform vec2 uFdir; uniform float uMod; uniform float uSeedB; uniform float uCorr; uniform float uElong;
 float h1(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
   return mix(mix(h1(i), h1(i+vec2(1.0,0.0)), f.x), mix(h1(i+vec2(0.0,1.0)), h1(i+vec2(1.0,1.0)), f.x), f.y); }
@@ -1681,10 +1720,38 @@ float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
     if(Pw.y > uTop - 0.8*uScale){ col = uTrim; }
     else if(fy > 0.89 && uWin < 1.5){ col = uBand; }
     else {
-      float x0 = 0.14, x1 = 0.86, y0 = 0.28, y1 = 0.82;
-      if(uWin > 1.5 && uWin < 2.5){ x0 = 0.1; x1 = 0.9; y0 = 0.2; y1 = 0.75; }
-      if(uWin > 2.5){ x0 = 0.38; x1 = 0.62; y0 = 0.08; y1 = 0.92; }
-      bool win = fu > x0 && fu < x1 && fy > y0 && fy < y1;
+      float x0 = 0.18, x1 = 0.82, y0 = 0.3, y1 = 0.8;
+      bool win = false, pipe = false, sillOk = false;
+      if(uWin > 1.5 && uWin < 2.5){ x0 = 0.1; x1 = 0.9; y0 = 0.2; y1 = 0.75; win = fu > x0 && fu < x1 && fy > y0 && fy < y1 && mod(bi, 3.0) != 2.0; }
+      else if(uWin > 2.5){ x0 = 0.38; x1 = 0.62; y0 = 0.08; y1 = 0.92; win = fu > x0 && fu < x1 && fy > y0 && fy < y1; }
+      else {
+        // 실제 학교처럼: 운동장 쪽 = 교실 큰 창, 반대쪽 = 복도 띠창, 양 끝 = 창 없는 벽, 몇 칸마다 창 없는 기둥벽·계단실
+        float side = dot(nh, uFdir);
+        bool endWall = abs(dot(nh, uAx)) > 0.9 && uCorr < 0.5 && uElong > 0.5;   // 길쭉한 건물의 양 끝 면만
+        float modW = uBay*(uMod + 1.0), mi = floor(u/modW), mu = fract(u/modW)*(uMod + 1.0), bay = floor(mu);
+        fu = fract(mu); bi = mi*10.0 + bay;
+        bool pier = bay >= uMod;
+        bool core = h1(vec2(mi, uSeedB)) < 0.14;
+        if(endWall){
+          float em = floor(u/(uBay*4.0)), ef = fract(u/(uBay*4.0));
+          x0 = 0.44; x1 = 0.56; y0 = 0.38; y1 = 0.72;
+          win = h1(vec2(em, uSeedB + 7.0)) > 0.55 && ef > x0 && ef < x1 && fy > y0 && fy < y1; fu = ef;
+        } else if(core){
+          float fy2 = fract(fy + 0.5);
+          x0 = 0.4; x1 = 0.6; y0 = 0.2; y1 = 0.85;
+          win = bay == 1.0 && fu > x0 && fu < x1 && fy2 > y0 && fy2 < y1;
+          if(win) fy = fy2;
+        } else if(pier){
+          pipe = h1(vec2(mi, uSeedB + 3.0)) > 0.6 && abs(fu - 0.5) < 0.05;
+        } else if(side < -0.25 || uCorr > 0.5){
+          x0 = 0.03; x1 = 0.97; y0 = 0.44; y1 = 0.8;
+          win = fu > x0 && fu < x1 && fy > y0 && fy < y1; sillOk = true;
+        } else {
+          win = fu > x0 && fu < x1 && fy > y0 && fy < y1; sillOk = true;
+        }
+        if(fl < 0.5 && h1(vec2(bi, uSeedB + 11.0)) < 0.3){ win = false; sillOk = false; }   // 1층 일부는 막힌 벽
+      }
+      if(pipe) col = mix(col, vec3(0.45, 0.47, 0.48), 0.85);
       if(win){
         float fx = (fu - x0)/(x1 - x0), fz = (fy - y0)/(y1 - y0);
         float fr = step(fx, 0.035) + step(0.965, fx) + step(fz, 0.045) + step(0.955, fz) + step(abs(fx - 0.5), 0.018) + step(abs(fz - 0.42), 0.022);
@@ -1694,8 +1761,8 @@ float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
         else if(rv < 0.32) gl = mix(gl, vec3(0.88, 0.87, 0.82), step(0.5, fract(fz*9.0))*0.7);
         else if(rv > 0.86) gl += vec3(0.20, 0.19, 0.14);
         if(fr > 0.5) col = uFrame; else { col = gl; glassMask = 1.0; }
-      } else if(uWin < 1.5 && fu > x0 - 0.02 && fu < x1 + 0.02 && fy > y0 - 0.035 && fy < y0){ col = uTrim; }
-      else if(uWin < 1.5 && fu > x0 && fu < x1 && fy > y0 - 0.16 && fy < y0 - 0.035){ col *= 0.88; }
+      } else if(sillOk && fu > x0 - 0.02 && fu < x1 + 0.02 && fy > y0 - 0.035 && fy < y0){ col = uTrim; }
+      else if(sillOk && fu > x0 && fu < x1 && fy > y0 - 0.16 && fy < y0 - 0.035){ col *= 0.88; }
     }
     col *= 0.82 + 0.18*smoothstep(0.0, 2.5*uScale, Pw.y);
   }
@@ -1722,7 +1789,8 @@ function buildVoxel(b, s){
     const lv = -(x - ob.cx)*sn + (z - ob.cz)*c, top = H + (gable ? rh*Math.max(0, 1 - Math.abs(lv)/(ob.D/2)) : 0);
     for(let j=0;j<ny;j++){ const y = y0 + j*VS, v = Math.max(d2, y - top, -y); d[i + nx*(j + ny*k)] = v; if(v < 0) solid++; }
   }
-  const vb = {b, x0, y0, z0, nx, ny, nz, d, solid, solid0:solid, H, FHs, carves:[], chunks:new Map(), mat:bldMaterial(b, H, FHs), col:b.pal.wall};
+  const [fcx, fcz] = fieldCenter(s), fl2 = Math.hypot(fcx - ob.cx, fcz - ob.cz) || 1, fdir = new THREE.Vector2((fcx - ob.cx)/fl2, (fcz - ob.cz)/fl2);
+  const vb = {b, x0, y0, z0, nx, ny, nz, d, solid, solid0:solid, H, FHs, carves:[], chunks:new Map(), mat:bldMaterial(b, H, FHs, fdir), col:b.pal.wall};
   for(let cz=0; cz*CH<nz-1; cz++) for(let cy=0; cy*CH<ny-1; cy++) for(let cx=0; cx*CH<nx-1; cx++) meshChunk(vb, cx, cy, cz);
   vbs.push(vb); return vb;
 }
