@@ -1741,9 +1741,9 @@ function bldMaterial(b, H, FHs, fdir){
     uFdir:{value:fdir}, uMod:{value:2 + hash(b.id + 'm') % 3}, uSeedB:{value:(hash(b.id + 's') % 997)/97}, uCorr:{value:b.type==='corridor' ? 1 : 0}, uElong:{value:(b.obb.L/b.obb.D > 1.8 && b.ring.length <= 6) ? 1 : 0}};
   m.onBeforeCompile = sh => {
     Object.assign(sh.uniforms, U);
-    sh.vertexShader = 'attribute float carve;\nvarying vec3 vWPos;\nvarying vec3 vWNrm;\nvarying float vCarve;\n' + sh.vertexShader.replace('#include <worldpos_vertex>',
-      '#include <worldpos_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvWNrm = normalize(mat3(modelMatrix) * objectNormal);\nvCarve = carve;');
-    sh.fragmentShader = `varying vec3 vWPos;\nvarying vec3 vWNrm;\nvarying float vCarve;
+    sh.vertexShader = 'attribute float carve;\nattribute vec2 wallUV;\nvarying vec3 vWPos;\nvarying vec3 vWNrm;\nvarying float vCarve;\nvarying vec2 vWall;\n' + sh.vertexShader.replace('#include <worldpos_vertex>',
+      '#include <worldpos_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvWNrm = normalize(mat3(modelMatrix) * objectNormal);\nvCarve = carve;\nvWall = wallUV;');
+    sh.fragmentShader = `varying vec3 vWPos;\nvarying vec3 vWNrm;\nvarying float vCarve;\nvarying vec2 vWall;
 uniform vec3 uWall; uniform vec3 uBand; uniform vec3 uBase; uniform vec3 uRoof; uniform vec3 uFrame; uniform vec3 uTrim;
 uniform float uFH; uniform float uBay; uniform float uTop; uniform float uMat; uniform float uWin; uniform float uScale; uniform vec2 uAx;
 uniform vec2 uFdir; uniform float uMod; uniform float uSeedB; uniform float uCorr; uniform float uElong;
@@ -1756,15 +1756,21 @@ float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
   if(Nw.y > 0.55 || (Pw.y > uTop - 0.25*uScale && uWin < 1.5)){ col = uRoof * (0.88 + 0.12*n2(Pw.xz*0.25)); if(Pw.y < uTop - 0.6*uScale) col = uWall*0.8; }
   else if(Nw.y < -0.55){ col = uWall * 0.55; }
   else {
-    vec2 ay = vec2(-uAx.y, uAx.x), nh = normalize(Nw.xz + 1e-5);
-    vec2 tg = abs(dot(nh, uAx)) > 0.92 ? ay : abs(dot(nh, ay)) > 0.92 ? uAx : vec2(-nh.y, nh.x);   // 벽 방향은 건물 축 기준으로 고정 (창이 흔들리지 않게)
-    float u = dot(Pw.xz, tg);
-    float fl = floor(Pw.y / uFH), fy = fract(Pw.y / uFH), bi = floor(u / uBay), fu = fract(u / uBay);
+    vec2 nh = normalize(Nw.xz + 1e-5);
+    float u = vWall.x, WL = max(vWall.y, 0.5);
+    // 벽 하나의 길이에 맞춰 칸을 정수 개로 나눔 → 모서리에서 창이 잘리지 않음
+    float nb = max(1.0, floor(WL/uBay + 0.5)), bw = WL/nb, kk = floor(u/bw), fu = fract(u/bw);
+    float fl = floor(Pw.y / uFH), fy = fract(Pw.y / uFH), bi = kk + floor(WL*3.1);
     vec3 wall = fl < 0.5 ? uBase : uWall;
     if(uMat > 0.5 && uMat < 1.5){ float by = Pw.y/(0.075*uScale), row = floor(by), bx = (u/uScale + mod(row, 2.0)*0.11)/0.22;
-      wall *= 0.86 + 0.24*h1(vec2(floor(bx), row)); wall = mix(wall, vec3(0.78, 0.76, 0.72), clamp(step(0.82, fract(by)) + step(0.93, fract(bx)), 0.0, 1.0)*0.75); }
+      float aa = clamp(max(fwidth(by), fwidth(bx))*1.6 - 0.3, 0.0, 1.0);   // 멀리서는 벽돌 줄이 자글거리지 않게 흐림
+      vec3 bk = wall*(0.86 + 0.24*h1(vec2(floor(bx), row)));
+      bk = mix(bk, vec3(0.78, 0.76, 0.72), clamp(step(0.82, fract(by)) + step(0.93, fract(bx)), 0.0, 1.0)*0.75);
+      wall = mix(bk, mix(wall*0.97, vec3(0.78, 0.76, 0.72), 0.16), aa); }
     else if(uMat > 1.5 && uMat < 2.5){ float by = Pw.y/(0.6*uScale), row = floor(by), bx = (u/uScale + mod(row, 2.0)*0.6)/1.2;
-      wall *= 0.92 + 0.12*h1(vec2(floor(bx), row)); wall *= 1.0 - 0.18*(step(0.96, fract(by)) + step(0.98, fract(bx))); }
+      float aa = clamp(max(fwidth(by), fwidth(bx))*2.0 - 0.3, 0.0, 1.0);
+      vec3 st = wall*(0.92 + 0.12*h1(vec2(floor(bx), row))); st *= 1.0 - 0.18*(step(0.96, fract(by)) + step(0.98, fract(bx)));
+      wall = mix(st, wall*0.96, aa); }
     else { wall *= 0.93 + 0.1*n2(vec2(u*0.12, Pw.y*0.2)); }
     col = wall;
     if(Pw.y > uTop - 0.8*uScale){ col = uTrim; }
@@ -1772,27 +1778,27 @@ float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
     else {
       float x0 = 0.18, x1 = 0.82, y0 = 0.3, y1 = 0.8;
       bool win = false, pipe = false, sillOk = false;
-      if(uWin > 1.5 && uWin < 2.5){ x0 = 0.1; x1 = 0.9; y0 = 0.2; y1 = 0.75; win = fu > x0 && fu < x1 && fy > y0 && fy < y1 && mod(bi, 3.0) != 2.0; }
+      bool nearEnd = u < 1.0*uScale || u > WL - 1.0*uScale;   // 모서리 가까이는 창 없이
+      if(uWin > 1.5 && uWin < 2.5){ x0 = 0.1; x1 = 0.9; y0 = 0.2; y1 = 0.75; win = fu > x0 && fu < x1 && fy > y0 && fy < y1 && mod(kk, 3.0) != 2.0; }
       else if(uWin > 2.5){ x0 = 0.38; x1 = 0.62; y0 = 0.08; y1 = 0.92; win = fu > x0 && fu < x1 && fy > y0 && fy < y1; }
       else {
-        // 실제 학교처럼: 운동장 쪽 = 교실 큰 창, 반대쪽 = 복도 띠창, 양 끝 = 창 없는 벽, 몇 칸마다 창 없는 기둥벽·계단실
+        // 운동장 쪽 = 교실 큰 창, 반대쪽 = 복도 띠창, 짧은 벽 = 창 없는 단색 벽, 몇 칸마다 기둥벽·계단실
         float side = dot(nh, uFdir);
-        bool endWall = abs(dot(nh, uAx)) > 0.9 && uCorr < 0.5 && uElong > 0.5;   // 길쭉한 건물의 양 끝 면만
-        float modW = uBay*(uMod + 1.0), mi = floor(u/modW), mu = fract(u/modW)*(uMod + 1.0), bay = floor(mu);
-        fu = fract(mu); bi = mi*10.0 + bay;
-        bool pier = bay >= uMod;
-        bool core = h1(vec2(mi, uSeedB)) < 0.14;
+        bool endWall = WL < 14.0*uScale && uCorr < 0.5;
+        float M = uMod + 1.0, mi = floor(kk/M), bay = mod(kk, M);
+        bool pier = bay >= uMod || kk < 0.5 || kk > nb - 1.5;
+        bool core = nb > 6.0 && h1(vec2(mi, uSeedB + floor(WL))) < 0.14;
         if(endWall){
-          float em = floor(u/(uBay*4.0)), ef = fract(u/(uBay*4.0));
-          x0 = 0.44; x1 = 0.56; y0 = 0.38; y1 = 0.72;
-          win = h1(vec2(em, uSeedB + 7.0)) > 0.55 && ef > x0 && ef < x1 && fy > y0 && fy < y1; fu = ef;
+          float c0 = WL*0.5 - 0.45*uScale;
+          fu = (u - c0)/(0.9*uScale); x0 = 0.0; x1 = 1.0; y0 = 0.38; y1 = 0.72;
+          win = h1(vec2(floor(WL), uSeedB + 7.0)) > 0.4 && fu > 0.0 && fu < 1.0 && fy > y0 && fy < y1;
         } else if(core){
           float fy2 = fract(fy + 0.5);
           x0 = 0.4; x1 = 0.6; y0 = 0.2; y1 = 0.85;
           win = bay == 1.0 && fu > x0 && fu < x1 && fy2 > y0 && fy2 < y1;
           if(win) fy = fy2;
         } else if(pier){
-          pipe = h1(vec2(mi, uSeedB + 3.0)) > 0.6 && abs(fu - 0.5) < 0.05;
+          pipe = h1(vec2(mi, uSeedB + 3.0)) > 0.6 && abs(fu - 0.5) < 0.05 && !nearEnd;
         } else if(side < -0.25 || uCorr > 0.5){
           x0 = 0.03; x1 = 0.97; y0 = 0.44; y1 = 0.8;
           win = fu > x0 && fu < x1 && fy > y0 && fy < y1; sillOk = true;
@@ -1801,6 +1807,7 @@ float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
         }
         if(fl < 0.5 && h1(vec2(bi, uSeedB + 11.0)) < 0.3){ win = false; sillOk = false; }   // 1층 일부는 막힌 벽
       }
+      if(nearEnd && uWin < 2.5){ win = false; sillOk = false; }
       if(pipe) col = mix(col, vec3(0.45, 0.47, 0.48), 0.85);
       if(win){
         float fx = (fu - x0)/(x1 - x0), fz = (fy - y0)/(y1 - y0);
@@ -1821,7 +1828,8 @@ float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
   diffuseColor.rgb = col;`).replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n roughnessFactor = mix(roughnessFactor, 0.08, glassMask);')
      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n metalnessFactor = mix(metalnessFactor, 0.55, glassMask);');
   };
-  m.customProgramCacheKey = () => 'dough-bld';
+  m.customProgramCacheKey = () => 'dough-bld2';
+  m.extensions = {derivatives:true};
   return m;
 }
 function buildVoxel(b, s){
@@ -1840,7 +1848,9 @@ function buildVoxel(b, s){
     for(let j=0;j<ny;j++){ const y = y0 + j*VS, v = Math.max(d2, y - top, -y); d[i + nx*(j + ny*k)] = v; if(v < 0) solid++; }
   }
   const [fcx, fcz] = fieldCenter(s), fl2 = Math.hypot(fcx - ob.cx, fcz - ob.cz) || 1, fdir = new THREE.Vector2((fcx - ob.cx)/fl2, (fcz - ob.cz)/fl2);
-  const vb = {b, x0, y0, z0, nx, ny, nz, d, solid, solid0:solid, H, FHs, carves:[], chunks:new Map(), mat:bldMaterial(b, H, FHs, fdir), col:b.pal.wall};
+  const edges = [];
+  for(const r of [b.ring, ...(b.holes||[])]) for(let i=0;i<r.length;i++){ const a = r[i], q = r[(i+1)%r.length], L = Math.hypot(q[0]-a[0], q[1]-a[1]); if(L > 0.3) edges.push({ax:a[0], az:a[1], ux:(q[0]-a[0])/L, uz:(q[1]-a[1])/L, L}); }
+  const vb = {b, x0, y0, z0, nx, ny, nz, d, solid, solid0:solid, H, FHs, edges, carves:[], chunks:new Map(), mat:bldMaterial(b, H, FHs, fdir), col:b.pal.wall};
   for(let cz=0; cz*CH<nz-1; cz++) for(let cy=0; cy*CH<ny-1; cy++) for(let cx=0; cx*CH<nx-1; cx++) meshChunk(vb, cx, cy, cz);
   vbs.push(vb); return vb;
 }
@@ -1849,7 +1859,7 @@ const CORN = [[0,0,0],[1,0,0],[0,1,0],[1,1,0],[0,0,1],[1,0,1],[0,1,1],[1,1,1]];
 const EDG = [[0,1],[2,3],[4,5],[6,7],[0,2],[1,3],[4,6],[5,7],[0,4],[1,5],[2,6],[3,7]];
 function meshChunk(vb, cx, cy, cz){
   const {nx, ny, nz, d, x0, y0, z0} = vb, D = (i, j, k) => d[i + nx*(j + ny*k)];
-  const pos = [], nrm = [], crv = [], idx = [], vmap = new Map(), cv = new Float32Array(8);
+  const pos = [], nrm = [], crv = [], wuv = [], idx = [], vmap = new Map(), cv = new Float32Array(8);
   const vert = (i, j, k) => {
     const key = i + nx*(j + ny*k); let r = vmap.get(key); if(r !== undefined) return r;
     for(let q=0;q<8;q++) cv[q] = D(i + CORN[q][0], j + CORN[q][1], k + CORN[q][2]);
@@ -1868,7 +1878,9 @@ function meshChunk(vb, cx, cy, cz){
     }
     const X = x0 + (i + lx)*VS, Y = y0 + (j + ly)*VS, Z = z0 + (k + lz)*VS;
     let cr = 0; for(const q of vb.carves){ const dd = Math.hypot(X-q.x, Y-q.y, Z-q.z); if(dd < q.r + 0.9*VS){ cr = 1; break; } }
-    r = pos.length/3; pos.push(X, Y, Z); nrm.push(gx/gl, gy/gl, gz/gl); crv.push(cr); vmap.set(key, r); return r;
+    let bt = 0, bl = 1, bd = Infinity;   // 가장 가까운 벽선 위 위치 (창을 벽 길이에 맞춰 나누기 위해)
+    for(const e of vb.edges){ const t = Math.max(0, Math.min(e.L, (X - e.ax)*e.ux + (Z - e.az)*e.uz)), dd = Math.hypot(X - e.ax - e.ux*t, Z - e.az - e.uz*t); if(dd < bd){ bd = dd; bt = t; bl = e.L; } }
+    r = pos.length/3; pos.push(X, Y, Z); nrm.push(gx/gl, gy/gl, gz/gl); crv.push(cr); wuv.push(bt, bl); vmap.set(key, r); return r;
   };
   const tri = (a, b2, c2) => {
     const ax = pos[a*3], ay = pos[a*3+1], az = pos[a*3+2];
@@ -1890,7 +1902,7 @@ function meshChunk(vb, cx, cy, cz){
   if(!idx.length) return;
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
-  g.setAttribute('carve', new THREE.Float32BufferAttribute(crv, 1));
+  g.setAttribute('carve', new THREE.Float32BufferAttribute(crv, 1)); g.setAttribute('wallUV', new THREE.Float32BufferAttribute(wuv, 2));
   g.setIndex(pos.length/3 > 65535 ? new THREE.Uint32BufferAttribute(idx, 1) : new THREE.Uint16BufferAttribute(idx, 1));
   g.computeBoundingSphere();
   const m = new THREE.Mesh(g, vb.mat); m.castShadow = m.receiveShadow = true; m.userData.vb = vb;
