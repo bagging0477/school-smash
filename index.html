@@ -389,8 +389,22 @@ const matOk = m => MATS.includes(m) ? m : null;
 // 지도 태그 색 이름(red, beige…)이나 #코드 → #rrggbb
 const colorCtx = document.createElement('canvas').getContext('2d');
 function tagColor(v){ if(!v) return null; colorCtx.fillStyle = '#000001'; colorCtx.fillStyle = String(v).trim(); const c = colorCtx.fillStyle; return /^#[0-9a-f]{6}$/i.test(c) && c !== '#000001' ? c : null; }
+// 지도의 재질 정보 → 실제에 가까운 색
+function matColor(m){ m = String(m||'').toLowerCase();
+  return /brick/.test(m) ? '#a5503a' : /glass/.test(m) ? '#7f9bb0' : /concrete/.test(m) ? '#b9b6ae' : /stone|granite|marble/.test(m) ? '#c9c3b8' : /metal|steel|alumin/.test(m) ? '#a9adb0' : /wood/.test(m) ? '#9a7550' : /plaster|paint/.test(m) ? '#e6dfcf' : null; }
+function roofMatColor(m){ m = String(m||'').toLowerCase();
+  return /tile|roof_tiles/.test(m) ? '#8a3f2e' : /metal|steel|zinc|copper/.test(m) ? '#6f7f8c' : /concrete|cement/.test(m) ? '#a3a39d' : /tar|asphalt|eternit|bitumen/.test(m) ? '#5d5f61' : /grass|plants/.test(m) ? '#5d8a45' : /glass/.test(m) ? '#8fb3c9' : null; }
+function surfColor(sf, def){ sf = String(sf||'').toLowerCase();
+  return /paving_stones|sett|brick/.test(sf) ? '#b48a76' : /asphalt/.test(sf) ? '#6a6b6e' : /concrete/.test(sf) ? '#cfc9bd' : /gravel|dirt|ground|sand|compacted/.test(sf) ? '#c2a985' : /wood/.test(sf) ? '#9a7550' : /grass/.test(sf) ? '#6a9e4e' : /rubber|tartan/.test(sf) ? '#b9573e' : def; }
 function tagMat(v){ v = String(v||'').toLowerCase(); return /brick/.test(v) ? 'brick' : /stone|granite|marble|sandstone/.test(v) ? 'stone' : /concrete/.test(v) ? 'concrete' : /plaster|paint/.test(v) ? 'paint' : null; }
 // 정보가 없을 때 쓸 한국 학교의 흔한 색 조합 (학교마다 고정)
+// 사진이 없을 때: 학교가 지어진 해로 흔한 외관을 고름 (옛 학교 = 붉은 벽돌, 90년대 = 베이지 도장, 최근 = 흰 벽 + 색 포인트)
+function lookByYear(y){
+  if(!y) return null;
+  if(y < 1990) return {wall:'#a5503a', band:'#e9e4da', roof:'#5f8a6a', trim:'#f1efe9', frame:'#eef0f2', base:'#7d6b5d', mat:'brick'};
+  if(y < 2006) return {wall:'#e6d9bf', band:'#9a5b3d', roof:'#5f8a6a', trim:'#f4f1ea', frame:'#eef0f2', base:'#8f8378', mat:'paint'};
+  return {wall:'#eeece6', band:'#5f86b8', roof:'#5f8a6a', trim:'#ffffff', frame:'#d9dde0', base:'#a7a39a', mat:'paint'};
+}
 const SCHOOL_LOOKS = [
   {wall:'#a5503a', band:'#e9e4da', roof:'#5f8a6a', trim:'#f1efe9', frame:'#eef0f2', base:'#7d6b5d', mat:'brick'},
   {wall:'#e9dcc0', band:'#9a5b3d', roof:'#5f8a6a', trim:'#f4f1ea', frame:'#eef0f2', base:'#8f8378', mat:'paint'},
@@ -449,7 +463,7 @@ function specFromOSM(osm, raw, name, key){
     const guess = /체육|강당|gym|sports/i.test(nm) ? 'gym' : /계단/.test(nm) ? 'stair' : 'classroom';
     const st = attrs({id:b.id, ring:b.ring, holes:b.holes, name:b.tags.name, type:a.type ? undefined : guess, floors:b.levels || 4,
       tagWall:tagColor(b.tags['building:colour']) || shade(s.palette.wall, 0.95 + (hash(b.id + name) % 100)/1000),   // 정보가 없으면 건물마다 아주 살짝 다른 색
-      tagRoof:tagColor(b.tags['roof:colour']), tagMat:tagMat(b.tags['building:material'])}, a, s.palette);
+      tagRoof:tagColor(b.tags['roof:colour']) || roofMatColor(b.tags['roof:material']), tagMat:tagMat(b.tags['building:material']) || (parseInt(b.tags.start_date) && parseInt(b.tags.start_date) < 1990 ? 'brick' : null)}, a, s.palette);
     delete st.tagWall; delete st.tagRoof; delete st.tagMat;
     if(b.levels && !a.floors) st.floors = st.type==='gym'||st.type==='hall' ? 1 : b.levels;
     return st;
@@ -937,11 +951,12 @@ function buildCampus(s){
   const X = s.osmx || {}, inBox = (x, z, m) => x > fx0 - m && x < fx1 + m && z > fz0 - m && z < fz1 + m;
   const near = pts => pts.some(p => inBox(p[0], p[1], 15*S));
   { const pos = [], spos = [];
-    for(const p of (X.paths||[]).filter(p => near(p.pts))){ const arr = p.steps ? spos : pos;
+    const byCol = new Map();
+    for(const p of (X.paths||[]).filter(p => near(p.pts))){ const col = p.steps ? '#a9a297' : surfColor(p.surface, '#d8d1c3'); let arr = byCol.get(col); if(!arr) byCol.set(col, arr = []);
       for(let i=0;i<p.pts.length-1;i++){ const a = p.pts[i], q = p.pts[i+1], L = Math.hypot(q[0]-a[0], q[1]-a[1]); if(L < 0.05) continue;
         const ox = -(q[1]-a[1])/L*p.w/2, oz = (q[0]-a[0])/L*p.w/2, y = p.steps ? 0.17 : 0.15;
         arr.push(a[0]+ox,y,a[1]+oz, q[0]-ox,y,q[1]-oz, q[0]+ox,y,q[1]+oz,  a[0]+ox,y,a[1]+oz, a[0]-ox,y,a[1]-oz, q[0]-ox,y,q[1]-oz); } }
-    for(const [arr, col] of [[pos, '#d8d1c3'], [spos, '#a9a297']]) if(arr.length){ const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3)); g.computeVertexNormals();
+    for(const [col, arr] of byCol) if(arr.length){ const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3)); g.computeVertexNormals();
       const m = new THREE.Mesh(g, envM(col, {side:THREE.DoubleSide})); m.receiveShadow = true; env.add(m); } }
   for(const r2 of (X.parkings||[]).filter(near)){ const ob = PG.obb(r2); parking(ob.cx, ob.cz, ob.L, ob.D, -ob.th); }
   for(const r2 of (X.playgrounds||[]).filter(near)) flat2(r2, envM('#c4573f'), 0.15);
@@ -1159,7 +1174,7 @@ async function fetchOSM(geo){
   const proj = pts => pts.map(([la, lo]) => [(lo-lon0)*kx, (lat0-la)*kz]);
   const boundary = best ? PG.orient(PG.simplify(proj(best.ring.outer)), true) : null;
   const inSchool = (x, z) => boundary ? PG.inside(boundary, x, z) : Math.hypot(x, z) < 90;
-  const out = {center:{lat:lat0, lon:lon0}, boundary, campus:[], fields:[], bld:[], roads:[], greens:[], waters:[], waterLines:[], schoolName:best && best.el.tags.name,
+  const out = {center:{lat:lat0, lon:lon0}, boundary, campus:[], fields:[], bld:[], roads:[], greens:[], waters:[], waterLines:[], schoolName:best && best.el.tags.name, schoolTags:best ? best.el.tags : {},
     parts:[], trees:[], treeRows:[], barriers:[], gates:[], entrances:[], flagpoles:[], paths:[], parkings:[], playgrounds:[]};
   const P1 = e => proj([[e.lat, e.lon]])[0], line = e => proj(e.geometry.map(g => [g.lat, g.lon]));
   const mH = (t, lvKey, hKey) => parseFloat(t[hKey]) || ((parseFloat(t[lvKey]) || 0)*3.6);
@@ -1181,7 +1196,7 @@ async function fetchOSM(geo){
     }
     if(t.natural==='tree_row' && e.geometry){ out.treeRows.push(line(e)); continue; }
     if(t.barrier && e.geometry){ out.barriers.push({pts:line(e), kind:t.barrier}); continue; }
-    if(t.highway && /^(footway|path|steps|cycleway)$/.test(t.highway) && e.geometry){ out.paths.push({pts:line(e), w:t.highway==='steps' ? 2.5 : t.highway==='cycleway' ? 2.5 : 2.2, steps:t.highway==='steps'}); continue; }
+    if(t.highway && /^(footway|path|steps|cycleway)$/.test(t.highway) && e.geometry){ out.paths.push({pts:line(e), w:t.highway==='steps' ? 2.5 : t.highway==='cycleway' ? 2.5 : 2.2, steps:t.highway==='steps', surface:t.surface || ''}); continue; }
     if(t.amenity==='parking' || t.amenity==='bicycle_parking'){ for(const r of ringsOf(e)){ const ring = PG.simplify(proj(r.outer)); if(ring.length >= 3 && Math.abs(PG.area(ring)) > 30) out.parkings.push(ring); } continue; }
     if(t.leisure==='playground'){ for(const r of ringsOf(e)){ const ring = PG.simplify(proj(r.outer)); if(ring.length >= 3) out.playgrounds.push(ring); } continue; }
     if(t.building && t.building!=='no' && t.building!=='roof'){
@@ -1247,10 +1262,12 @@ function buildOSMSurroundings(osm){
   const r = rng(hash(osm.center.lat.toFixed(5) + osm.center.lon.toFixed(5)));
   const pals = {apt:['#eeeae2','#e6e1d6','#dcd6ca'], villa:['#e2d6c4','#d9cbb8','#c9b8a6','#b8786a','#d4c2a0','#e8e0d0'], shop:['#e8e2d6','#d6d0c4','#cfc6b6'], office:['#c9ced3','#d8d8d2','#b9c2c9'], house:['#e7dccb','#c9a98a','#d8c9b0']};
   const defFl = {apt:15, villa:4, shop:3, office:6, house:2};
-  const buckets = new Map(), roofPos = [], roofNrm = [];
+  const buckets = new Map(), roofPos = [], roofNrm = [], roofCol = [];
   const bb = [];
   for(const b of osm.bld){
-    const A = Math.abs(PG.area(b.ring)), kind = osmKind(b.tags, A), col = pals[kind][Math.floor(r()*pals[kind].length)];
+    const A = Math.abs(PG.area(b.ring)), kind0 = osmKind(b.tags, A), kind = /glass/.test(b.tags['building:material'] || '') ? 'office' : kind0;
+    const col = tagColor(b.tags['building:colour']) || matColor(b.tags['building:material']) || pals[kind0][Math.floor(r()*pals[kind0].length)];
+    const rc = C(tagColor(b.tags['roof:colour']) || roofMatColor(b.tags['roof:material']) || (kind==='apt' ? '#7c8790' : '#8d9296'));
     const fl = b.levels || (kind==='apt' ? defFl.apt + Math.floor(r()*8) : kind==='villa' ? 3 + Math.floor(r()*3) : defFl[kind]);
     const h = fl*3.0*S, key = kind + col; let k = buckets.get(key); if(!k) buckets.set(key, k = {kind, col, pos:[], uv:[], nrm:[]});
     const ring = b.ring, tw = kind==='apt' ? 4.4 : kind==='office' ? 4 : 5; let acc = 0;
@@ -1262,7 +1279,7 @@ function buildOSMSurroundings(osm){
       for(let j=0;j<6;j++) k.nrm.push(nx,0,nz);
     }
     const tris = THREE.ShapeUtils.triangulateShape(ring.map(p => new THREE.Vector2(p[0], p[1])), []);
-    for(const t of tris) for(const idx of [t[0], t[2], t[1]]){ roofPos.push(ring[idx][0], h, ring[idx][1]); roofNrm.push(0,1,0); }
+    for(const t of tris) for(const idx of [t[0], t[2], t[1]]){ roofPos.push(ring[idx][0], h, ring[idx][1]); roofNrm.push(0,1,0); roofCol.push(rc.r, rc.g, rc.b); }
     const [cx, cz] = PG.centroid(ring); bb.push([cx, cz, Math.sqrt(A)]);
   }
   for(const k of buckets.values()){
@@ -1272,7 +1289,8 @@ function buildOSMSurroundings(osm){
     m.castShadow = m.receiveShadow = true; env.add(m);
   }
   if(roofPos.length){ const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(roofPos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(roofNrm, 3));
-    const m = new THREE.Mesh(g, envM('#8d9296', {side:THREE.DoubleSide})); m.receiveShadow = true; m.castShadow = true; env.add(m); }
+    g.setAttribute('color', new THREE.Float32BufferAttribute(roofCol, 3));
+    const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({vertexColors:true, roughness:.9, envMapIntensity:.3, side:THREE.DoubleSide})); m.receiveShadow = true; m.castShadow = true; env.add(m); }
   // 도로 (선 → 띠)
   const ribbon = (list, y) => { const pos = [], uv = [];
     for(const rd of list){ let acc = 0;
@@ -1528,9 +1546,32 @@ async function imgToPhoto(url){
   const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
   return {blob, b64:c.toDataURL('image/jpeg', 0.85).split(',')[1], px, src:url};
 }
+async function commonsFiles(params){
+  const j = await wikiJSON('commons.wikimedia.org', Object.assign({action:'query', prop:'imageinfo', iiprop:'url|mime', iiurlwidth:900}, params));
+  return Object.values((j.query && j.query.pages) || {}).filter(p => p.imageinfo && /jpeg/.test(p.imageinfo[0].mime)).map(p => ({url:p.imageinfo[0].thumburl || p.imageinfo[0].url, title:p.title}));
+}
+let schoolYear = 0;
 async function wikiPhotos(name, osm, geo){
   const urls = [], seen = new Set(), add = (u, t) => { if(u && !seen.has(u) && !badImg(t||u)){ seen.add(u); urls.push(u); } };
-  const titles = [...new Set([osm && osm.schoolName, geo && geo.name, ...nameVariants(name)].filter(Boolean))];
+  const T = (osm && osm.schoolTags) || {};
+  schoolYear = parseInt(T.start_date) || 0;
+  // 0) 지도에서 이 학교에 직접 연결된 사진 (가장 정확)
+  try {
+    const wc = T.wikimedia_commons || '', img = T.image || '';
+    if(/^File:/i.test(wc)) for(const f of await commonsFiles({titles:wc})) add(f.url, f.title);
+    if(/^Category:/i.test(wc)) for(const f of await commonsFiles({generator:'categorymembers', gcmtitle:wc, gcmtype:'file', gcmlimit:20})) add(f.url, f.title);
+    if(/upload\.wikimedia\.org/.test(img)) add(img, img);
+    else if(/commons\.wikimedia\.org\/wiki\/(File:[^?#]+)/.test(img)) for(const f of await commonsFiles({titles:decodeURIComponent(img.match(/(File:[^?#]+)/)[1])})) add(f.url, f.title);
+    if(/^Q\d+$/.test(T.wikidata || '') && urls.length < 4){
+      const j = await withTimeout(fetch('https://www.wikidata.org/w/api.php?action=wbgetentities&props=claims&format=json&origin=*&ids=' + T.wikidata), 9000).then(r => r.json());
+      const cl = (((j.entities || {})[T.wikidata] || {}).claims) || {}, val = p => (cl[p] || []).map(c => c.mainsnak && c.mainsnak.datavalue && c.mainsnak.datavalue.value).filter(Boolean);
+      for(const f of val('P18').slice(0, 3)) for(const x of await commonsFiles({titles:'File:' + f})) add(x.url, x.title);
+      const cat = val('P373')[0]; if(cat && urls.length < 4) for(const x of await commonsFiles({generator:'categorymembers', gcmtitle:'Category:' + cat, gcmtype:'file', gcmlimit:20})) add(x.url, x.title);
+      const inc = val('P571')[0]; if(inc && inc.time && !schoolYear) schoolYear = parseInt(inc.time.slice(1, 5)) || 0;
+    }
+  } catch(e){}
+  const wp = String(T.wikipedia || '').match(/^ko:(.+)$/);
+  const titles = [...new Set([wp && wp[1], osm && osm.schoolName, geo && geo.name, ...nameVariants(name)].filter(Boolean))];
   // 1) 한국어 위키백과 문서 속 사진
   for(const t of titles){
     try {
@@ -1739,7 +1780,9 @@ async function makeSchool(name, force){
     else {
       const r = await design(name, key, osm, best && best.count && best.sum/best.count >= 3.5 ? best : null, imgs); s = r.spec; by = r.by; errs = (mapErr ? [mapErr] : []).concat(r.errs || []);
       if(by!=='claude' && by!=='gemini') colorFromPhotos(s); else if(s && imgs.length) s.colorSource = 'ai';
-      if(!imgs.length) errs.push('색: 실제 사진을 못 찾아서 추측한 색이에요');
+      if(!imgs.length && s && by!=='claude' && by!=='gemini' && !s.colorSource){ const lk = lookByYear(schoolYear);
+        if(lk){ applyPhotoColors(s, lk); s.palette.roof = lk.roof; s.colorSource = 'year'; errs.push(`색: 사진이 없어 ${schoolYear}년 설립 학교의 흔한 외관으로 추정`); }
+        else errs.push('색: 실제 사진을 못 찾아서 추측한 색이에요'); }
       if(!s){
         $('load').classList.remove('show'); ETA.stop();
         $('st').textContent = '학교를 지을 수 없어요. 실제 지도와 AI를 둘 다 쓸 수 없었어요 — ' + errs.join(' / ') + '. GitHub Pages 버전에서 열거나, AI 설정에 Gemini 키를 넣어 주세요.';
