@@ -1870,10 +1870,31 @@ function vnoise3(x, y, z){            // 부드러운 3D 값 노이즈 (구멍 �
   return L(L(L(h(xi,yi,zi), h(xi+1,yi,zi), u), L(h(xi,yi+1,zi), h(xi+1,yi+1,zi), u), v),
            L(L(h(xi,yi,zi+1), h(xi+1,yi,zi+1), u), L(h(xi,yi+1,zi+1), h(xi+1,yi+1,zi+1), u), v), w);
 }
+/* 벽·띠·기둥·1층·창틀·윗단 색이 서로 비슷하면 자동으로 대비되는 색을 만들어 단색처럼 보이지 않게 함 */
+function partColors(p, base, b){
+  const col = h => new THREE.Color(h), hx = c => '#' + c.getHexString();
+  const dist = (a, b2) => { const A = col(a), B = col(b2); return Math.hypot(A.r-B.r, A.g-B.g, A.b-B.b)*255; };
+  const hsl = h => { const o = {}; col(h).getHSL(o); return o; }, fromHSL = (h, sa, l) => hx(new THREE.Color().setHSL(h, sa, l));
+  const mixh = (a, b2, t) => hx(col(a).lerp(col(b2), t));
+  const W = hsl(p.wall), light = W.l > 0.55, j = ((hash(b.id + 'v') % 100)/100 - 0.5);
+  let wall = fromHSL(W.h, W.s, Math.max(0.08, Math.min(0.93, W.l + j*0.06)));           // 건물마다 살짝 다른 톤
+  let band = p.band;
+  if(dist(band, wall) < 60) band = light ? fromHSL(W.s < 0.12 ? 0.6 : W.h, Math.max(0.38, W.s + 0.25), 0.42) : fromHSL(W.h, Math.min(0.12, W.s*0.4), 0.88);
+  let acc = W.l > 0.8 ? mixh(wall, band, 0.45) : light ? fromHSL(W.h, Math.min(0.12, W.s*0.35), 0.91) : fromHSL(W.h, Math.min(0.1, W.s*0.3), 0.84);    // 기둥·계단실·모서리
+  if(dist(acc, wall) < 35) acc = light ? fromHSL(W.h, W.s*0.7, W.l - 0.18) : fromHSL(W.h, W.s*0.5, W.l + 0.25);
+  let bs = base;
+  if(dist(bs, wall) < 50) bs = mixh(bs, light ? '#7d7a75' : '#9c9890', 0.6);                // 1층은 화강석 느낌
+  let trim = p.trim; if(dist(trim, wall) < 45) trim = light ? '#8f8d88' : '#e6e3dc';
+  let frame = p.frame; if(dist(frame, wall) < 55) frame = light ? '#4f565e' : '#ecebe7';
+  let roof = p.roof; if(dist(roof, wall) < 40) roof = '#6d8c78';
+  if(b.type === 'gym' || b.type === 'hall') wall = mixh(wall, band, 0.22);
+  if(b.type === 'stair'){ const t = wall; wall = acc; acc = t; }
+  return {wall, band, base:bs, trim, frame, roof, acc};
+}
 function bldMaterial(b, H, FHs, fdir, doors){
-  const p = b.pal, base = b.base || p.wall;
+  const p = Object.assign({}, b.pal, partColors(b.pal, b.base || b.pal.wall, b)), base = p.base;
   const m = new THREE.MeshStandardMaterial({roughness:.9, metalness:0, envMapIntensity:.35});
-  const U = {uWall:{value:C(p.wall)}, uBand:{value:C(p.band)}, uBase:{value:C(base)}, uRoof:{value:C(p.roof)}, uFrame:{value:C(p.frame)}, uTrim:{value:C(p.trim)},
+  const U = {uWall:{value:C(p.wall)}, uBand:{value:C(p.band)}, uBase:{value:C(base)}, uRoof:{value:C(p.roof)}, uFrame:{value:C(p.frame)}, uTrim:{value:C(p.trim)}, uAcc:{value:C(p.acc)},
     uFH:{value:FHs}, uBay:{value:2.6*S}, uTop:{value:H}, uMat:{value:p.mat==='brick' ? 1 : p.mat==='stone' ? 2 : p.mat==='concrete' ? 3 : 0},
     uWin:{value:(b.type==='gym'||b.type==='hall') ? 2 : b.type==='stair' ? 3 : 0}, uScale:{value:S}, uAx:{value:new THREE.Vector2(Math.cos(b.obb.th), Math.sin(b.obb.th))},
     uFdir:{value:fdir}, uMod:{value:2 + hash(b.id + 'm') % 3}, uSeedB:{value:(hash(b.id + 's') % 997)/97}, uCorr:{value:b.type==='corridor' ? 1 : 0}, uElong:{value:(b.obb.L/b.obb.D > 1.8 && b.ring.length <= 6) ? 1 : 0},
@@ -1883,7 +1904,7 @@ function bldMaterial(b, H, FHs, fdir, doors){
     sh.vertexShader = 'attribute float carve;\nattribute vec2 wallUV;\nvarying vec3 vWPos;\nvarying vec3 vWNrm;\nvarying float vCarve;\nvarying vec2 vWall;\n' + sh.vertexShader.replace('#include <worldpos_vertex>',
       '#include <worldpos_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvWNrm = normalize(mat3(modelMatrix) * objectNormal);\nvCarve = carve;\nvWall = wallUV;');
     sh.fragmentShader = `varying vec3 vWPos;\nvarying vec3 vWNrm;\nvarying float vCarve;\nvarying vec2 vWall;
-uniform vec3 uWall; uniform vec3 uBand; uniform vec3 uBase; uniform vec3 uRoof; uniform vec3 uFrame; uniform vec3 uTrim;
+uniform vec3 uWall; uniform vec3 uBand; uniform vec3 uBase; uniform vec3 uRoof; uniform vec3 uFrame; uniform vec3 uTrim; uniform vec3 uAcc;
 uniform float uFH; uniform float uBay; uniform float uTop; uniform float uMat; uniform float uWin; uniform float uScale; uniform vec2 uAx;
 uniform vec2 uFdir; uniform float uMod; uniform float uSeedB; uniform float uCorr; uniform float uElong; uniform vec2 uDoors[8]; uniform float uNDoor;
 float h1(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -1892,7 +1913,10 @@ float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
 ` + sh.fragmentShader.replace('void main() {', 'void main() {\n float glassMask = 0.0;').replace('#include <map_fragment>', `
   vec3 Nw = normalize(vWNrm); vec3 Pw = vWPos; vec3 col;
   float rub = smoothstep(0.35, 0.75, vCarve);
-  if(Nw.y > 0.55 || (Pw.y > uTop - 0.25*uScale && uWin < 1.5)){ col = uRoof * (0.88 + 0.12*n2(Pw.xz*0.25)); if(Pw.y < uTop - 0.6*uScale) col = uWall*0.8; }
+  if(Nw.y > 0.55 || (Pw.y > uTop - 0.25*uScale && uWin < 1.5)){ col = uRoof * (0.86 + 0.14*n2(Pw.xz*0.25));
+    { vec2 g = Pw.xz/(3.2*uScale); vec2 fw = fwidth(g); float ln = max(step(0.96, fract(g.x)), step(0.96, fract(g.y))) * (1.0 - clamp(max(fw.x, fw.y)*3.0 - 0.5, 0.0, 1.0));
+      col *= 1.0 - 0.12*ln; col *= 0.9 + 0.1*n2(Pw.xz*1.7); }
+    if(Pw.y < uTop - 0.6*uScale) col = uWall*0.8; }
   else if(Nw.y < -0.55){ col = uWall * 0.55; }
   else {
     vec2 nh = normalize(Nw.xz + 1e-5);
@@ -1911,14 +1935,20 @@ float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
       vec3 st = wall*(0.92 + 0.12*h1(vec2(floor(bx), row))); st *= 1.0 - 0.18*(step(0.96, fract(by)) + step(0.98, fract(bx)));
       wall = mix(st, wall*0.96, aa); }
     else { wall *= 0.93 + 0.1*n2(vec2(u*0.12, Pw.y*0.2)); }
+    if(Pw.y < 0.9*uScale){ float sy = Pw.y/(0.45*uScale), sx = (u/uScale + mod(floor(sy), 2.0)*0.45)/0.9; float aa = clamp(max(fwidth(sy), fwidth(sx))*2.0 - 0.3, 0.0, 1.0);
+      vec3 gr = mix(uBase, vec3(0.42, 0.41, 0.4), 0.45)*(0.9 + 0.14*h1(vec2(floor(sx), floor(sy)))) * (0.92 + 0.12*n2(Pw.xz*6.0 + Pw.y*5.0));
+      gr *= 1.0 - 0.25*(step(0.95, fract(sy)) + step(0.97, fract(sx)))*(1.0 - aa); wall = gr; }
+    // 빗물 얼룩·세로 줄무늬
+    wall *= 0.95 + 0.05*n2(vec2(u*1.8/uScale, Pw.y*0.08));
+    wall *= 1.0 - 0.07*smoothstep(uTop - 2.2*uScale, uTop - 0.8*uScale, Pw.y)*n2(vec2(u*3.0/uScale, 1.0));
     col = wall;
     if(Pw.y > uTop - 0.8*uScale){ col = uTrim; }
-    else if(fy > 0.89 && uWin < 1.5){ col = uBand; }
+    else if(fy > 0.89 && uWin < 1.5){ col = uBand * (0.94 + 0.06*n2(vec2(u*0.3, Pw.y))); if(fy < 0.9 || fy > 0.988) col *= 0.78; }
     else {
       float x0 = 0.18, x1 = 0.82, y0 = 0.3, y1 = 0.8;
       bool win = false, pipe = false, sillOk = false;
       bool nearEnd = u < 1.0*uScale || u > WL - 1.0*uScale;   // 모서리 가까이는 창 없이
-      if(uWin > 1.5 && uWin < 2.5){ x0 = 0.1; x1 = 0.9; y0 = 0.2; y1 = 0.75; win = fu > x0 && fu < x1 && fy > y0 && fy < y1 && mod(kk, 3.0) != 2.0; }
+      if(uWin > 1.5 && uWin < 2.5){ x0 = 0.1; x1 = 0.9; y0 = 0.2; y1 = 0.75; win = fu > x0 && fu < x1 && fy > y0 && fy < y1 && mod(kk, 3.0) != 2.0; if(mod(kk, 3.0) == 2.0 && Pw.y > 0.9*uScale) col = uAcc*(0.94 + 0.06*n2(vec2(u, Pw.y)*0.5)); }
       else if(uWin > 2.5){ x0 = 0.38; x1 = 0.62; y0 = 0.08; y1 = 0.92; win = fu > x0 && fu < x1 && fy > y0 && fy < y1; }
       else {
         // 운동장 쪽 = 교실 큰 창, 반대쪽 = 복도 띠창, 짧은 벽 = 창 없는 단색 벽, 몇 칸마다 기둥벽·계단실
@@ -1927,6 +1957,7 @@ float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
         float M = uMod + 1.0, mi = floor(kk/M), bay = mod(kk, M);
         bool pier = bay >= uMod || kk < 0.5 || kk > nb - 1.5;
         bool core = nb > 6.0 && h1(vec2(mi, uSeedB + floor(WL))) < 0.14;
+        if(!endWall && (core || (pier && !nearEnd)) && Pw.y > 0.9*uScale) col = uAcc*(0.94 + 0.06*n2(vec2(u, Pw.y)*0.5));
         if(endWall){
           float c0 = WL*0.5 - 0.45*uScale;
           fu = (u - c0)/(0.9*uScale); x0 = 0.0; x1 = 1.0; y0 = 0.38; y1 = 0.72;
@@ -1947,6 +1978,7 @@ float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
         if(fl < 0.5 && h1(vec2(bi, uSeedB + 11.0)) < 0.3){ win = false; sillOk = false; }   // 1층 일부는 막힌 벽
       }
       if(nearEnd && uWin < 2.5){ win = false; sillOk = false; }
+      if(uWin < 2.5 && (u < 0.55*uScale || u > WL - 0.55*uScale) && Pw.y > 0.9*uScale) col = uAcc*(0.95 + 0.05*n2(vec2(u, Pw.y)*0.5));   // 모서리 기둥
       float doorD = 1e5; for(int di=0; di<8; di++){ if(float(di) < uNDoor) doorD = min(doorD, distance(Pw.xz, uDoors[di])); }
       if(fl < 0.5 && doorD < 2.8*uScale){ win = false; sillOk = false; }   // 출입구 옆 1층 창은 비움
       if(pipe) col = mix(col, vec3(0.45, 0.47, 0.48), 0.85);
@@ -1960,7 +1992,8 @@ float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
         else if(rv > 0.86) gl += vec3(0.20, 0.19, 0.14);
         if(fr > 0.5) col = uFrame; else { col = gl; glassMask = 1.0; }
       } else if(sillOk && fu > x0 - 0.02 && fu < x1 + 0.02 && fy > y0 - 0.035 && fy < y0){ col = uTrim; }
-      else if(sillOk && fu > x0 && fu < x1 && fy > y0 - 0.16 && fy < y0 - 0.035){ col *= 0.88; }
+      else if(sillOk && fu > x0 && fu < x1 && fy > y0 - 0.16 && fy < y0 - 0.035){ col = mix(col, uAcc, 0.45)*0.92; }
+      else if(sillOk && fu > x0 && fu < x1 && fy < y0 - 0.16 && fy > 0.05){ col *= 1.0 - 0.07*step(0.55, n2(vec2(fu*14.0, fl*5.0)))*smoothstep(0.05, y0 - 0.16, fy); }
     }
     // 실제 출입구 위치에 유리문
     { float doorD2 = 1e5; for(int di=0; di<8; di++){ if(float(di) < uNDoor) doorD2 = min(doorD2, distance(Pw.xz, uDoors[di])); }
@@ -1975,7 +2008,7 @@ float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
   diffuseColor.rgb = col;`).replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n roughnessFactor = mix(roughnessFactor, 0.08, glassMask);')
      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n metalnessFactor = mix(metalnessFactor, 0.55, glassMask);');
   };
-  m.customProgramCacheKey = () => 'dough-bld2';
+  m.customProgramCacheKey = () => 'dough-bld3';
   m.extensions = {derivatives:true};
   return m;
 }
