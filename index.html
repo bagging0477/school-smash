@@ -854,11 +854,11 @@ function track(F){
   const W = F.length, H = F.width, g = new THREE.Group();
   if(F.track){
     const outer = new THREE.Mesh(new THREE.ShapeGeometry(shape(W,H), 48), envM('#b9573e')); outer.rotation.x = -Math.PI/2; outer.position.y = 0.04; outer.receiveShadow = true; g.add(outer);
-    const inner = new THREE.Mesh(new THREE.ShapeGeometry(shape(W-14,H-14), 48), envM('#c8ab7d')); inner.rotation.x = -Math.PI/2; inner.position.y = 0.05; inner.receiveShadow = true; g.add(inner);
+    const inner = new THREE.Mesh(new THREE.ShapeGeometry(shape(W-14,H-14), 48), envM(F.turf ? '#4f8f45' : '#c8ab7d')); inner.rotation.x = -Math.PI/2; inner.position.y = 0.05; inner.receiveShadow = true; g.add(inner);
     const lm = new THREE.LineBasicMaterial({color:0xffffff});
     for(const k of [1.5,3,4.5,6]){ const pts = shape(W-k*2, H-k*2).getPoints(56).map(p => new THREE.Vector3(p.x, 0.07, -p.y)); g.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), lm)); }
   } else {
-    const f = new THREE.Mesh(new THREE.PlaneGeometry(W, H), envM('#c8ab7d')); f.rotation.x = -Math.PI/2; f.position.y = 0.05; f.receiveShadow = true; g.add(f);
+    const f = new THREE.Mesh(new THREE.PlaneGeometry(W, H), envM(F.turf ? '#4f8f45' : '#c8ab7d')); f.rotation.x = -Math.PI/2; f.position.y = 0.05; f.receiveShadow = true; g.add(f);
   }
   const lm = new THREE.LineBasicMaterial({color:0xffffff}), iw = F.track ? W-H : W*0.8, ih = F.track ? H-18 : H*0.8;
   const rect = [[-iw/2,-ih/2],[iw/2,-ih/2],[iw/2,ih/2],[-iw/2,ih/2]].map(([a,b]) => new THREE.Vector3(a,0.08,b));
@@ -870,7 +870,7 @@ function track(F){
     const bar = new THREE.Mesh(new THREE.BoxGeometry(.2,.2,7.4), wm); bar.position.y = 2.4; goal.add(bar);
     goal.position.set(sx*iw/2, 0, 0); goal.traverse(o => o.castShadow = true); g.add(goal);
   }
-  g.position.set(F.x, 0.12, F.z); g.rotation.y = F.rot; env.add(g);
+  g.position.set(F.x, 0.12 + (F.y || 0), F.z); g.rotation.y = F.rot; env.add(g);
 }
 function aabb(x, z, len, dep, rot){ const c = Math.abs(Math.cos(rot||0)), s = Math.abs(Math.sin(rot||0)); const hx = (len*c + dep*s)/2, hz = (len*s + dep*c)/2; return [x-hx, x+hx, z-hz, z+hz]; }
 const hits = (a, b, pad) => a[0] < b[1]+pad && a[1] > b[0]-pad && a[2] < b[3]+pad && a[3] > b[2]-pad;
@@ -919,15 +919,47 @@ function buildCampus(s){
   // 운동장
   if(fieldObjs.length){
     const tracks = fieldObjs.filter(o => o.f.kind==='track'), pitches = fieldObjs.filter(o => o.f.kind!=='track');
-    for(const {ob} of tracks) track({x:ob.cx, z:ob.cz, length:ob.L, width:ob.D, rot:-ob.th, track:true});
+    const turfy = f => /artificial_turf|grass|turf/.test(f.surface || '');
+    for(const {f, ob} of tracks) track({x:ob.cx, z:ob.cz, length:ob.L, width:ob.D, rot:-ob.th, track:true, turf:turfy(f) || pitches.some(p => PG.inside(f.ring, p.ob.cx, p.ob.cz) && turfy(p.f))});
+    pitches.sort((a, b) => Math.abs(PG.area(b.f.ring)) - Math.abs(PG.area(a.f.ring)));   // 큰 운동장 먼저, 작은 구역은 그 위에 살짝 높게
+    let lift = 0;
     for(const {f, ob} of pitches){
       if(tracks.some(t => PG.inside(t.f.ring, ob.cx, ob.cz))) continue;
-      if(!tracks.length && ob.L > 50) track({x:ob.cx, z:ob.cz, length:ob.L, width:ob.D, rot:-ob.th, track:false});
-      else flat2(f.ring, envM(ob.L < 40 ? '#3f7d6a' : '#c8ab7d'), 0.14);
+      lift += 0.035;
+      // 지도의 종목·바닥 재질 그대로: 농구·배구·테니스 코트, 인조잔디, 흙 운동장
+      if(/basketball|volleyball|tennis|badminton|futsal|handball|multi/.test(f.sport || '') || ob.L < 40){ const m0 = env.children.length; court(ob.cx, ob.cz, ob.L, ob.D, -ob.th); for(let k=m0;k<env.children.length;k++) env.children[k].position.y += lift; }
+      else if(ob.L > 50) track({x:ob.cx, z:ob.cz, length:ob.L, width:ob.D, rot:-ob.th, track:false, turf:turfy(f), y:lift});
+      else flat2(f.ring, envM(turfy(f) ? '#4f8f45' : '#c8ab7d'), 0.14 + lift);
     }
   } else if(s.field) track(s.field);
   for(const o of s.campus){ if(o.type==='parking') parking(o.x, o.z, o.length, o.depth, o.rot); else if(o.type==='court') court(o.x, o.z, o.length, o.depth, o.rot); else garden(o.x, o.z, o.length, o.depth, o.rot); }
-  // 담장: 부지 윤곽을 따라, 운동장 쪽 반대편 가장 긴 변 가운데에 교문
+  // 지도의 교내 시설: 보행로·계단, 주차장, 놀이터
+  const X = s.osmx || {}, inBox = (x, z, m) => x > fx0 - m && x < fx1 + m && z > fz0 - m && z < fz1 + m;
+  const near = pts => pts.some(p => inBox(p[0], p[1], 15*S));
+  { const pos = [], spos = [];
+    for(const p of (X.paths||[]).filter(p => near(p.pts))){ const arr = p.steps ? spos : pos;
+      for(let i=0;i<p.pts.length-1;i++){ const a = p.pts[i], q = p.pts[i+1], L = Math.hypot(q[0]-a[0], q[1]-a[1]); if(L < 0.05) continue;
+        const ox = -(q[1]-a[1])/L*p.w/2, oz = (q[0]-a[0])/L*p.w/2, y = p.steps ? 0.17 : 0.15;
+        arr.push(a[0]+ox,y,a[1]+oz, q[0]-ox,y,q[1]-oz, q[0]+ox,y,q[1]+oz,  a[0]+ox,y,a[1]+oz, a[0]-ox,y,a[1]-oz, q[0]-ox,y,q[1]-oz); } }
+    for(const [arr, col] of [[pos, '#d8d1c3'], [spos, '#a9a297']]) if(arr.length){ const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3)); g.computeVertexNormals();
+      const m = new THREE.Mesh(g, envM(col, {side:THREE.DoubleSide})); m.receiveShadow = true; env.add(m); } }
+  for(const r2 of (X.parkings||[]).filter(near)){ const ob = PG.obb(r2); parking(ob.cx, ob.cz, ob.L, ob.D, -ob.th); }
+  for(const r2 of (X.playgrounds||[]).filter(near)) flat2(r2, envM('#c4573f'), 0.15);
+  // 담장: 지도에 실제 담장·벽·생울타리가 있으면 그 선을 그대로, 없으면 부지 윤곽을 따라
+  const bars = (X.barriers||[]).filter(b => near(b.pts));
+  const useBars = bars.length > 0;
+  if(useBars){
+    const postM2 = envM('#4a5560'), wallM = envM('#bdb5a6'), hedgeM = envM('#3f6e36'), posts2 = [];
+    for(const b of bars) for(let i=0;i<b.pts.length-1;i++){
+      const a = b.pts[i], q = b.pts[i+1], L = Math.hypot(q[0]-a[0], q[1]-a[1]); if(L < 0.3) continue;
+      const ux = (q[0]-a[0])/L, uz = (q[1]-a[1])/L, rot = Math.atan2(-uz, ux), mx = (a[0]+q[0])/2, mz = (a[1]+q[1])/2;
+      if(b.kind==='fence'){ const n = Math.max(1, Math.round(L/3.5)); for(let k=0;k<=n;k++) posts2.push([a[0]+ux*L*k/n, a[1]+uz*L*k/n]);
+        for(const y of [.7,1.7]){ const rail = new THREE.Mesh(new THREE.BoxGeometry(L, .08, .08), postM2); rail.position.set(mx, y, mz); rail.rotation.y = rot; env.add(rail); } }
+      else { const hh = b.kind==='hedge' ? 1.3 : b.kind==='retaining_wall' ? 1.2 : 1.9, th = b.kind==='hedge' ? 0.9 : 0.3;
+        const w = new THREE.Mesh(new THREE.BoxGeometry(L + th*0.5, hh, th), b.kind==='hedge' ? hedgeM : wallM); w.position.set(mx, hh/2, mz); w.rotation.y = rot; w.castShadow = w.receiveShadow = true; env.add(w); }
+    }
+    if(posts2.length){ const pm = new THREE.InstancedMesh(new THREE.BoxGeometry(.18, 2, .18), postM2, posts2.length); posts2.forEach(([x,z], i) => pm.setMatrixAt(i, m4.makeTranslation(x, 1, z))); pm.frustumCulled = false; env.add(pm); }
+  }
   const ring = s.boundary || [[fx0,fz0],[fx1,fz0],[fx1,fz1],[fx0,fz1]];
   const [fcx, fcz] = fieldCenter(s), main = s.buildings.find(b => b.type==='main');
   const [mx, mz] = main ? PG.centroid(main.ring) : [0,0];
@@ -936,31 +968,44 @@ function buildCampus(s){
     const cx = (a[0]+q[0])/2, cz = (a[1]+q[1])/2, sc = L*0.2 - Math.hypot(cx-(fcx*0.5+mx*0.5), cz-(fcz*0.5+mz*0.5));
     if(sc > gs){ gs = sc; gate = i; } }
   const postM = envM('#4a5560'), posts = [];
+  // 교문: 지도에 교문이 있으면 본관에서 가장 가까운 교문 자리로
+  const gNodes = (X.gates||[]).filter(g => inBox(g[0], g[1], 6*S));
+  let gatePt = null;
+  if(gNodes.length){ gatePt = gNodes.reduce((m, g) => Math.hypot(g[0]-mx, g[1]-mz) < Math.hypot(m[0]-mx, m[1]-mz) ? g : m);
+    let bd = Infinity; ring.forEach((a, i) => { const d2 = PG.segDist(gatePt[0], gatePt[1], a, ring[(i+1)%ring.length]); if(d2 < bd){ bd = d2; gate = i; } }); }
   for(let i=0;i<ring.length;i++){
     const a = ring[i], q = ring[(i+1)%ring.length], L = Math.hypot(q[0]-a[0], q[1]-a[1]); if(L < 0.5) continue;
     const ux = (q[0]-a[0])/L, uz = (q[1]-a[1])/L, rot = Math.atan2(-uz, ux);
-    const segs = i===gate ? [[0, L/2-7], [L/2+7, L]] : [[0, L]];
+    const gt = (i===gate && gatePt) ? Math.max(8, Math.min(L-8, (gatePt[0]-a[0])*ux + (gatePt[1]-a[1])*uz)) : L/2;
+    const segs = useBars ? [] : i===gate ? [[0, gt-7], [gt+7, L]] : [[0, L]];
     for(const [t0, t1] of segs){ if(t1 - t0 < 0.5) continue;
       const n = Math.max(1, Math.round((t1-t0)/3.5)); for(let k=0;k<=n;k++){ const t = t0 + (t1-t0)*k/n; posts.push([a[0]+ux*t, a[1]+uz*t]); }
       for(const y of [.7,1.7]){ const rail = new THREE.Mesh(new THREE.BoxGeometry(t1-t0, .08, .08), postM); const tm = (t0+t1)/2;
         rail.position.set(a[0]+ux*tm, y, a[1]+uz*tm); rail.rotation.y = rot; env.add(rail); } }
     if(i===gate){
       const gm = envM('#b8b2a6');
-      for(const sd of [-1,1]){ const t = L/2 + sd*7.5, p = new THREE.Mesh(new THREE.BoxGeometry(1.6,4,1.6), gm); p.position.set(a[0]+ux*t, 2, a[1]+uz*t); p.rotation.y = rot; p.castShadow = true; env.add(p); }
+      for(const sd of [-1,1]){ const t = gt + sd*7.5, p = new THREE.Mesh(new THREE.BoxGeometry(1.6,4,1.6), gm); p.position.set(a[0]+ux*t, 2, a[1]+uz*t); p.rotation.y = rot; p.castShadow = true; env.add(p); }
       const sg = new THREE.Mesh(new THREE.BoxGeometry(7, 1.4, .3), [gm,gm,gm,gm,gm,new THREE.MeshStandardMaterial({map:signTex(s.sign,'#2b2b2b','#ffd76a')})]);
-      const t = L/2 + 7.5; sg.position.set(a[0]+ux*t + uz*0.95, 3, a[1]+uz*t - ux*0.95); sg.rotation.y = rot; sg.castShadow = true; env.add(sg);
+      const t = gt + 7.5; sg.position.set(a[0]+ux*t + uz*0.95, 3, a[1]+uz*t - ux*0.95); sg.rotation.y = rot; sg.castShadow = true; env.add(sg);
     }
   }
   const pim = new THREE.InstancedMesh(new THREE.BoxGeometry(.18, 2, .18), postM, Math.max(1, posts.length));
   posts.forEach(([x,z], i) => pim.setMatrixAt(i, m4.makeTranslation(x, 1, z))); pim.count = posts.length; pim.frustumCulled = false; env.add(pim);
-  if(main){ const ob = main.obb || PG.obb(main.ring), dx = fcx - ob.cx, dz = fcz - ob.cz, d = Math.hypot(dx, dz) || 1;
-    const px = ob.cx + dx/d*(ob.D/2 + 10), pz = ob.cz + dz/d*(ob.D/2 + 10);
+  const fpOSM = (X.flagpoles||[]).find(p => inBox(p[0], p[1], 5*S));
+  if(main || fpOSM){ const ob = main ? (main.obb || PG.obb(main.ring)) : {cx:0, cz:0, D:0}, dx = fcx - ob.cx, dz = fcz - ob.cz, d = Math.hypot(dx, dz) || 1;
+    let px = ob.cx + dx/d*(ob.D/2 + 10), pz = ob.cz + dz/d*(ob.D/2 + 10);
+    if(fpOSM){ px = fpOSM[0] + 14; pz = fpOSM[1]; }   // 지도에 국기게양대가 있으면 그 자리
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(.1,.13,12,8), envM('#dddddd')); pole.position.set(px - 14, 6, pz); pole.castShadow = true; env.add(pole);
     const flag = new THREE.Mesh(new THREE.PlaneGeometry(2.4,1.6), new THREE.MeshStandardMaterial({color:0xffffff, side:THREE.DoubleSide})); flag.position.set(px - 12.8, 11, pz); env.add(flag); }
-  // 담장 안쪽을 따라 나무
+  // 지도에 있는 나무 한 그루 한 그루, 가로수 줄
+  let osmTrees = 0;
+  for(const t of (X.trees||[])) if(inBox(t[0], t[1], 25*S) && !s.buildings.some(b => nearB(b, t[0], t[1], 1))){ addTree(t[0], t[1]); osmTrees++; }
+  for(const row of (X.treeRows||[]).filter(near)) for(let i=0;i<row.length-1;i++){ const a = row[i], q = row[i+1], L = Math.hypot(q[0]-a[0], q[1]-a[1]);
+    for(let t=0; t<L; t+=7){ addTree(a[0] + (q[0]-a[0])*t/L, a[1] + (q[1]-a[1])*t/L); osmTrees++; } }
+  // 지도에 나무가 거의 없으면 담장 안쪽을 따라 심음
   const r = rng(hash(s.key || s.displayName));
   const per = []; let tot = 0; for(let i=0;i<ring.length;i++){ const a = ring[i], q = ring[(i+1)%ring.length], L = Math.hypot(q[0]-a[0], q[1]-a[1]); per.push([a, q, L, tot]); tot += L; }
-  const n = s.features.trees, ccw = PG.area(ring) > 0;  // 반시계 방향이면 안쪽은 (-uz, ux)
+  const n = osmTrees >= 8 ? 0 : s.features.trees, ccw = PG.area(ring) > 0;  // 반시계 방향이면 안쪽은 (-uz, ux)
   for(let i=0;i<n;i++){
     const d = (i + r()*0.6)/n*tot, seg = per.find(p => d >= p[3] && d < p[3] + p[2]) || per[0], t = (d - seg[3])/seg[2];
     const [a, q, L] = seg, ux = (q[0]-a[0])/L, uz = (q[1]-a[1])/L, inn = ccw ? 1 : -1;
@@ -1087,7 +1132,13 @@ async function fetchOSM(geo){
  way["leisure"~"^(pitch|track|park|playground|garden|stadium)$"](around:480,${lat},${lon});
  way["natural"~"^(water|wood|scrub)$"](around:600,${lat},${lon});
  way["landuse"~"^(forest|grass|meadow|park)$"](around:600,${lat},${lon});
- way["waterway"~"^(river|stream|canal)$"](around:600,${lat},${lon}););out geom tags;`;
+ way["waterway"~"^(river|stream|canal)$"](around:600,${lat},${lon});
+ way["building:part"](around:480,${lat},${lon});relation["building:part"](around:480,${lat},${lon});
+ node["natural"="tree"](around:480,${lat},${lon});way["natural"="tree_row"](around:480,${lat},${lon});
+ way["barrier"~"^(fence|wall|hedge|retaining_wall)$"](around:480,${lat},${lon});node["barrier"~"^(gate|entrance|lift_gate|swing_gate)$"](around:480,${lat},${lon});
+ node["entrance"](around:480,${lat},${lon});node["man_made"="flagpole"](around:480,${lat},${lon});
+ way["highway"~"^(footway|path|steps|cycleway)$"](around:480,${lat},${lon});
+ way["amenity"~"^(parking|bicycle_parking)$"](around:480,${lat},${lon}););out geom tags;`;
   const data = await overpass(q), els = data.elements || [];
   // 학교 부지 고르기: 검색 지점을 품은 것 > 같은 OSM 객체 > 이름 비슷 > 가까움
   const schools = els.filter(e => e.tags && /^(school|university|college|kindergarten)$/.test(e.tags.amenity||'') && e.type!=='node');
@@ -1108,10 +1159,31 @@ async function fetchOSM(geo){
   const proj = pts => pts.map(([la, lo]) => [(lo-lon0)*kx, (lat0-la)*kz]);
   const boundary = best ? PG.orient(PG.simplify(proj(best.ring.outer)), true) : null;
   const inSchool = (x, z) => boundary ? PG.inside(boundary, x, z) : Math.hypot(x, z) < 90;
-  const out = {center:{lat:lat0, lon:lon0}, boundary, campus:[], fields:[], bld:[], roads:[], greens:[], waters:[], waterLines:[], schoolName:best && best.el.tags.name};
+  const out = {center:{lat:lat0, lon:lon0}, boundary, campus:[], fields:[], bld:[], roads:[], greens:[], waters:[], waterLines:[], schoolName:best && best.el.tags.name,
+    parts:[], trees:[], treeRows:[], barriers:[], gates:[], entrances:[], flagpoles:[], paths:[], parkings:[], playgrounds:[]};
+  const P1 = e => proj([[e.lat, e.lon]])[0], line = e => proj(e.geometry.map(g => [g.lat, g.lon]));
+  const mH = (t, lvKey, hKey) => parseFloat(t[hKey]) || ((parseFloat(t[lvKey]) || 0)*3.6);
   let bid = 0;
   for(const e of els){
     const t = e.tags || {};
+    // 교내 세부 정보 (나무·담장·교문·출입구·국기게양대·보행로·주차장·놀이터·건물 부분)
+    if(e.type==='node'){
+      if(t.natural==='tree') out.trees.push(P1(e));
+      else if(t.entrance || t.door) out.entrances.push(P1(e));
+      else if(t.barrier) out.gates.push(P1(e));
+      else if(t.man_made==='flagpole') out.flagpoles.push(P1(e));
+      continue;
+    }
+    if(t['building:part'] && t['building:part']!=='no'){
+      for(const r of ringsOf(e)){ const ring = PG.orient(PG.simplify(proj(r.outer)), true); if(ring.length < 3 || Math.abs(PG.area(ring)) < 6) continue;
+        out.parts.push({ring, top:mH(t, 'building:levels', 'height') || 0, minH:mH(t, 'building:min_level', 'min_height'), roofShape:t['roof:shape'], colour:tagColor(t['building:colour']), roofColour:tagColor(t['roof:colour'])}); }
+      continue;
+    }
+    if(t.natural==='tree_row' && e.geometry){ out.treeRows.push(line(e)); continue; }
+    if(t.barrier && e.geometry){ out.barriers.push({pts:line(e), kind:t.barrier}); continue; }
+    if(t.highway && /^(footway|path|steps|cycleway)$/.test(t.highway) && e.geometry){ out.paths.push({pts:line(e), w:t.highway==='steps' ? 2.5 : t.highway==='cycleway' ? 2.5 : 2.2, steps:t.highway==='steps'}); continue; }
+    if(t.amenity==='parking' || t.amenity==='bicycle_parking'){ for(const r of ringsOf(e)){ const ring = PG.simplify(proj(r.outer)); if(ring.length >= 3 && Math.abs(PG.area(ring)) > 30) out.parkings.push(ring); } continue; }
+    if(t.leisure==='playground'){ for(const r of ringsOf(e)){ const ring = PG.simplify(proj(r.outer)); if(ring.length >= 3) out.playgrounds.push(ring); } continue; }
     if(t.building && t.building!=='no' && t.building!=='roof'){
       for(const r of ringsOf(e)){
         let ring = PG.simplify(proj(r.outer)); if(ring.length < 3 || Math.abs(PG.area(ring)) < 12) continue;
@@ -1130,7 +1202,7 @@ async function fetchOSM(geo){
     } else if(t.leisure==='track' || t.leisure==='pitch' || t.leisure==='stadium'){
       for(const r of ringsOf(e)){ const ring = PG.orient(PG.simplify(proj(r.outer)), true); if(ring.length < 3) continue;
         const [cx, cz] = PG.centroid(ring);
-        if(inSchool(cx, cz)) out.fields.push({kind:t.leisure==='pitch' ? 'pitch' : 'track', ring, closed:Math.hypot(r.outer[0][0]-r.outer[r.outer.length-1][0], r.outer[0][1]-r.outer[r.outer.length-1][1]) < 1e-6});
+        if(inSchool(cx, cz)) out.fields.push({kind:t.leisure==='pitch' ? 'pitch' : 'track', sport:t.sport || '', surface:t.surface || '', ring, closed:Math.hypot(r.outer[0][0]-r.outer[r.outer.length-1][0], r.outer[0][1]-r.outer[r.outer.length-1][1]) < 1e-6});
         else out.greens.push({ring, kind:'pitch'}); }
     } else if(t.waterway && e.geometry){
       out.waterLines.push({pts:proj(e.geometry.map(g => [g.lat, g.lon])), w:t.waterway==='river' ? 30 : 8});
@@ -1336,15 +1408,38 @@ function scaleSpec(src, k){
   for(const o of (s.campus||[]).concat(s.surroundings||[])) for(const q of ['x','z','length','depth']) o[q] *= k;
   return s;
 }
+// 지도에 있는 세부 정보(높이·지붕 모양·출입구·건물 부분·교내 시설)를 사양에 붙임 (둘 다 같은 배율)
+function enrichSpec(s, osm){
+  if(!osm) return s;
+  for(const b of s.buildings){
+    const src = (osm.campus||[]).find(c => c.id===b.id), t = src ? src.tags : {};
+    const hM = parseFloat(t.height), lv = parseInt(t['building:levels']);
+    if(hM > 2){ b.heightM = hM; if(!lv) b.floors = (b.type==='gym'||b.type==='hall') ? 1 : Math.max(1, Math.round(hM/4.05)); }
+    const rs = t['roof:shape'];
+    if(/^(gabled|round|gambrel|saltbox)$/.test(rs||'')) b.roof = 'gable';
+    else if(/^(hipped|pyramidal|half-hipped|mansard|dome)$/.test(rs||'')) b.roof = 'hip';
+    else if(rs==='flat') b.roof = 'flat';
+    b.doors = (osm.entrances||[]).filter(p => PG.edgeDist(b.ring, p[0], p[1]) < 3*S).slice(0, 8);
+    b.parts = (osm.parts||[]).filter(p => PG.inside(b.ring, ...PG.centroid(p.ring)));
+  }
+  s.osmx = {trees:osm.trees||[], treeRows:osm.treeRows||[], barriers:osm.barriers||[], gates:osm.gates||[], flagpoles:osm.flagpoles||[],
+    paths:osm.paths||[], parkings:osm.parkings||[], playgrounds:osm.playgrounds||[]};
+  return s;
+}
 function scaleOSM(src, k){
   const R = r => r.map(p => [p[0]*k, p[1]*k]);
   return Object.assign({}, src, {boundary:src.boundary && R(src.boundary),
     bld:src.bld.map(b => Object.assign({}, b, {ring:R(b.ring)})), roads:src.roads.map(r => Object.assign({}, r, {pts:R(r.pts), w:r.w*k})),
     greens:src.greens.map(g => Object.assign({}, g, {ring:R(g.ring)})), waters:src.waters.map(R),
-    waterLines:src.waterLines.map(w => Object.assign({}, w, {pts:R(w.pts), w:w.w*k}))});
+    waterLines:src.waterLines.map(w => Object.assign({}, w, {pts:R(w.pts), w:w.w*k})),
+    campus:(src.campus||[]).map(b => Object.assign({}, b, {ring:R(b.ring), holes:(b.holes||[]).map(R)})),
+    fields:(src.fields||[]).map(f => Object.assign({}, f, {ring:R(f.ring)})),
+    parts:(src.parts||[]).map(p => Object.assign({}, p, {ring:R(p.ring)})), trees:R(src.trees||[]), treeRows:(src.treeRows||[]).map(R),
+    barriers:(src.barriers||[]).map(b => Object.assign({}, b, {pts:R(b.pts)})), gates:R(src.gates||[]), entrances:R(src.entrances||[]), flagpoles:R(src.flagpoles||[]),
+    paths:(src.paths||[]).map(p => Object.assign({}, p, {pts:R(p.pts), w:p.w*k})), parkings:(src.parkings||[]).map(R), playgrounds:(src.playgrounds||[]).map(R)});
 }
 async function construct(sIn, osmIn){
-  const s0 = sIn, s = scaleSpec(sIn, S), osm = osmIn && scaleOSM(osmIn, S);
+  const s0 = sIn, osm = osmIn && scaleOSM(osmIn, S), s = enrichSpec(scaleSpec(sIn, S), osm);
   $('load').classList.add('show'); $('lname').textContent = s.displayName + ' 공사 중';
   step(3); prog(0.4, '블록 설계 중…');
   try { await document.fonts.load('400 40px "Black Han Sans"'); } catch(e){}
@@ -1732,13 +1827,14 @@ function vnoise3(x, y, z){            // 부드러운 3D 값 노이즈 (구멍 �
   return L(L(L(h(xi,yi,zi), h(xi+1,yi,zi), u), L(h(xi,yi+1,zi), h(xi+1,yi+1,zi), u), v),
            L(L(h(xi,yi,zi+1), h(xi+1,yi,zi+1), u), L(h(xi,yi+1,zi+1), h(xi+1,yi+1,zi+1), u), v), w);
 }
-function bldMaterial(b, H, FHs, fdir){
+function bldMaterial(b, H, FHs, fdir, doors){
   const p = b.pal, base = b.base || p.wall;
   const m = new THREE.MeshStandardMaterial({roughness:.9, metalness:0, envMapIntensity:.35});
   const U = {uWall:{value:C(p.wall)}, uBand:{value:C(p.band)}, uBase:{value:C(base)}, uRoof:{value:C(p.roof)}, uFrame:{value:C(p.frame)}, uTrim:{value:C(p.trim)},
     uFH:{value:FHs}, uBay:{value:2.6*S}, uTop:{value:H}, uMat:{value:p.mat==='brick' ? 1 : p.mat==='stone' ? 2 : p.mat==='concrete' ? 3 : 0},
     uWin:{value:(b.type==='gym'||b.type==='hall') ? 2 : b.type==='stair' ? 3 : 0}, uScale:{value:S}, uAx:{value:new THREE.Vector2(Math.cos(b.obb.th), Math.sin(b.obb.th))},
-    uFdir:{value:fdir}, uMod:{value:2 + hash(b.id + 'm') % 3}, uSeedB:{value:(hash(b.id + 's') % 997)/97}, uCorr:{value:b.type==='corridor' ? 1 : 0}, uElong:{value:(b.obb.L/b.obb.D > 1.8 && b.ring.length <= 6) ? 1 : 0}};
+    uFdir:{value:fdir}, uMod:{value:2 + hash(b.id + 'm') % 3}, uSeedB:{value:(hash(b.id + 's') % 997)/97}, uCorr:{value:b.type==='corridor' ? 1 : 0}, uElong:{value:(b.obb.L/b.obb.D > 1.8 && b.ring.length <= 6) ? 1 : 0},
+    uDoors:{value:Array.from({length:8}, (_, i) => new THREE.Vector2(doors[i] ? doors[i].x : 1e6, doors[i] ? doors[i].z : 1e6))}, uNDoor:{value:Math.min(8, doors.length)}};
   m.onBeforeCompile = sh => {
     Object.assign(sh.uniforms, U);
     sh.vertexShader = 'attribute float carve;\nattribute vec2 wallUV;\nvarying vec3 vWPos;\nvarying vec3 vWNrm;\nvarying float vCarve;\nvarying vec2 vWall;\n' + sh.vertexShader.replace('#include <worldpos_vertex>',
@@ -1746,7 +1842,7 @@ function bldMaterial(b, H, FHs, fdir){
     sh.fragmentShader = `varying vec3 vWPos;\nvarying vec3 vWNrm;\nvarying float vCarve;\nvarying vec2 vWall;
 uniform vec3 uWall; uniform vec3 uBand; uniform vec3 uBase; uniform vec3 uRoof; uniform vec3 uFrame; uniform vec3 uTrim;
 uniform float uFH; uniform float uBay; uniform float uTop; uniform float uMat; uniform float uWin; uniform float uScale; uniform vec2 uAx;
-uniform vec2 uFdir; uniform float uMod; uniform float uSeedB; uniform float uCorr; uniform float uElong;
+uniform vec2 uFdir; uniform float uMod; uniform float uSeedB; uniform float uCorr; uniform float uElong; uniform vec2 uDoors[8]; uniform float uNDoor;
 float h1(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
   return mix(mix(h1(i), h1(i+vec2(1.0,0.0)), f.x), mix(h1(i+vec2(0.0,1.0)), h1(i+vec2(1.0,1.0)), f.x), f.y); }
@@ -1808,6 +1904,8 @@ float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
         if(fl < 0.5 && h1(vec2(bi, uSeedB + 11.0)) < 0.3){ win = false; sillOk = false; }   // 1층 일부는 막힌 벽
       }
       if(nearEnd && uWin < 2.5){ win = false; sillOk = false; }
+      float doorD = 1e5; for(int di=0; di<8; di++){ if(float(di) < uNDoor) doorD = min(doorD, distance(Pw.xz, uDoors[di])); }
+      if(fl < 0.5 && doorD < 2.8*uScale){ win = false; sillOk = false; }   // 출입구 옆 1층 창은 비움
       if(pipe) col = mix(col, vec3(0.45, 0.47, 0.48), 0.85);
       if(win){
         float fx = (fu - x0)/(x1 - x0), fz = (fy - y0)/(y1 - y0);
@@ -1821,6 +1919,12 @@ float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
       } else if(sillOk && fu > x0 - 0.02 && fu < x1 + 0.02 && fy > y0 - 0.035 && fy < y0){ col = uTrim; }
       else if(sillOk && fu > x0 && fu < x1 && fy > y0 - 0.16 && fy < y0 - 0.035){ col *= 0.88; }
     }
+    // 실제 출입구 위치에 유리문
+    { float doorD2 = 1e5; for(int di=0; di<8; di++){ if(float(di) < uNDoor) doorD2 = min(doorD2, distance(Pw.xz, uDoors[di])); }
+      if(doorD2 < 1.5*uScale && Pw.y < 2.75*uScale){
+        bool frm = doorD2 > 1.36*uScale || Pw.y > 2.55*uScale || Pw.y < 0.08*uScale || doorD2 < 0.05*uScale || abs(Pw.y - 2.25*uScale) < 0.04*uScale;
+        if(frm) col = vec3(0.22, 0.24, 0.27); else { col = mix(vec3(0.07, 0.11, 0.16), vec3(0.32, 0.42, 0.52), Pw.y/(2.6*uScale)); glassMask = 1.0; }
+      } }
     col *= 0.82 + 0.18*smoothstep(0.0, 2.5*uScale, Pw.y);
   }
   vec3 rc = mix(vec3(0.36, 0.34, 0.31), vec3(0.6, 0.57, 0.52), n2(Pw.xz*1.3 + Pw.y*0.7)) * (0.75 + 0.3*n2(Pw.xy*3.1 + Pw.z));
@@ -1833,24 +1937,42 @@ float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
   return m;
 }
 function buildVoxel(b, s){
-  const tall = b.type==='gym' || b.type==='hall', FHs = ((tall ? 8.5 : 3.6) + 0.45)*S, gable = b.roof==='gable' && b.ring.length <= 5;
-  const H = b.floors*FHs + (gable ? 0 : 0.8*S), ob = b.obb = PG.obb(b.ring), rh = gable ? ob.D*0.22 : 0;
+  const tall = b.type==='gym' || b.type==='hall', gable = b.roof==='gable' && b.ring.length <= 5, hip = b.roof==='hip' && b.ring.length <= 6;
+  const FHs = b.heightM ? b.heightM*S/Math.max(1, b.floors) : ((tall ? 8.5 : 3.6) + 0.45)*S;   // 지도에 높이가 있으면 실제 높이로
+  const H = b.floors*FHs + (gable || hip ? 0 : 0.8*S), ob = b.obb = PG.obb(b.ring), rh = gable ? ob.D*0.22 : hip ? ob.D*0.28 : 0;
+  // 건물 부분(탑·별동 등 높이가 다른 부분)이 지도에 있으면 그대로 반영
+  const pa = (b.parts||[]).reduce((t, p) => t + Math.abs(PG.area(p.ring)), 0), useParts = pa > Math.abs(PG.area(b.ring))*0.5;
+  const parts = useParts ? b.parts.map(p => ({ring:p.ring, top:(p.top ? p.top*S : H), bot:p.minH*S})) : [];
+  const Hmax = Math.max(H + rh, ...parts.map(p => p.top));
   const xs = b.ring.map(p => p[0]), zs = b.ring.map(p => p[1]);
   const x0 = Math.min(...xs) - 2*VS, z0 = Math.min(...zs) - 2*VS, y0 = -VS;
-  const nx = Math.ceil((Math.max(...xs) - x0 + 2*VS)/VS) + 1, nz = Math.ceil((Math.max(...zs) - z0 + 2*VS)/VS) + 1, ny = Math.ceil((H + rh + 2*VS - y0)/VS) + 1;
+  const nx = Math.ceil((Math.max(...xs) - x0 + 2*VS)/VS) + 1, nz = Math.ceil((Math.max(...zs) - z0 + 2*VS)/VS) + 1, ny = Math.ceil((Hmax + 2*VS - y0)/VS) + 1;
   const d = new Float32Array(nx*ny*nz), c = Math.cos(ob.th), sn = Math.sin(ob.th);
   let solid = 0;
   for(let k=0;k<nz;k++) for(let i=0;i<nx;i++){
     const x = x0 + i*VS, z = z0 + k*VS;
     let e = PG.edgeDist(b.ring, x, z); for(const h of b.holes||[]) e = Math.min(e, PG.edgeDist(h, x, z));
     const d2 = inB(b, x, z, 0) ? -e : e;
-    const lv = -(x - ob.cx)*sn + (z - ob.cz)*c, top = H + (gable ? rh*Math.max(0, 1 - Math.abs(lv)/(ob.D/2)) : 0);
-    for(let j=0;j<ny;j++){ const y = y0 + j*VS, v = Math.max(d2, y - top, -y); d[i + nx*(j + ny*k)] = v; if(v < 0) solid++; }
+    const lu = (x - ob.cx)*c + (z - ob.cz)*sn, lv = -(x - ob.cx)*sn + (z - ob.cz)*c;
+    const top = H + (gable ? rh*Math.max(0, 1 - Math.abs(lv)/(ob.D/2)) : hip ? rh*Math.max(0, Math.min(1 - Math.abs(lv)/(ob.D/2), (ob.L/2 - Math.abs(lu))/(ob.D/2))) : 0);
+    const pd = parts.map(p => { const e2 = PG.edgeDist(p.ring, x, z); return [PG.inside(p.ring, x, z) ? -e2 : e2, p.top, p.bot]; });
+    for(let j=0;j<ny;j++){
+      const y = y0 + j*VS; let v = Math.max(d2, y - top, -y);
+      if(parts.length){ v = pa > Math.abs(PG.area(b.ring))*0.9 ? Infinity : v; for(const [dd, tp, bt] of pd) v = Math.min(v, Math.max(dd, y - tp, bt - y)); }
+      d[i + nx*(j + ny*k)] = v; if(v < 0) solid++; }
   }
   const [fcx, fcz] = fieldCenter(s), fl2 = Math.hypot(fcx - ob.cx, fcz - ob.cz) || 1, fdir = new THREE.Vector2((fcx - ob.cx)/fl2, (fcz - ob.cz)/fl2);
+  const ringEdges = b.ring.map((a, i) => { const q = b.ring[(i+1)%b.ring.length], L = Math.hypot(q[0]-a[0], q[1]-a[1]) || 1; return {a, q, L, ux:(q[0]-a[0])/L, uz:(q[1]-a[1])/L}; });
+  const doorAt = (px, pz) => { let best = null, bd = Infinity; for(const e of ringEdges){ const t = Math.max(0, Math.min(e.L, (px-e.a[0])*e.ux + (pz-e.a[1])*e.uz)), dd = Math.hypot(px - e.a[0] - e.ux*t, pz - e.a[1] - e.uz*t);
+    if(dd < bd){ bd = dd; best = {x:e.a[0] + e.ux*t, z:e.a[1] + e.uz*t, nx:e.uz, nz:-e.ux}; } } return best; };
+  let doors = (b.doors||[]).map(p => doorAt(p[0], p[1])).filter(Boolean);
+  if(!doors.length && b.type!=='corridor'){ let be = null;
+    for(const e of ringEdges){ if(e.L < 8*S) continue; const mx = (e.a[0]+e.q[0])/2, mz = (e.a[1]+e.q[1])/2, f = (e.uz*(fcx-mx) - e.ux*(fcz-mz))/(Math.hypot(fcx-mx, fcz-mz) || 1);
+      if(!be || e.L*(f+1.2) > be.s){ be = {s:e.L*(f+1.2), x:mx, z:mz, nx:e.uz, nz:-e.ux}; } }
+    if(be) doors = [be]; }
   const edges = [];
   for(const r of [b.ring, ...(b.holes||[])]) for(let i=0;i<r.length;i++){ const a = r[i], q = r[(i+1)%r.length], L = Math.hypot(q[0]-a[0], q[1]-a[1]); if(L > 0.3) edges.push({ax:a[0], az:a[1], ux:(q[0]-a[0])/L, uz:(q[1]-a[1])/L, L}); }
-  const vb = {b, x0, y0, z0, nx, ny, nz, d, solid, solid0:solid, H, FHs, edges, carves:[], chunks:new Map(), mat:bldMaterial(b, H, FHs, fdir), col:b.pal.wall};
+  const vb = {b, x0, y0, z0, nx, ny, nz, d, solid, solid0:solid, H, FHs, edges, carves:[], chunks:new Map(), mat:bldMaterial(b, H, FHs, fdir, doors), col:b.pal.wall, doors};
   for(let cz=0; cz*CH<nz-1; cz++) for(let cy=0; cy*CH<ny-1; cy++) for(let cx=0; cx*CH<nx-1; cx++) meshChunk(vb, cx, cy, cz);
   vbs.push(vb); return vb;
 }
@@ -1956,6 +2078,11 @@ function clearVoxels(){
 // 본관 간판·시계, 옥상 설비 (맞으면 같이 사라짐)
 function buildDecor(s){
   const main = s.buildings.find(b => b.type==='main'), [fx, fz] = fieldCenter(s);
+  const cm = new THREE.MeshStandardMaterial({color:C('#e9e6df'), roughness:.7});
+  for(const vb of vbs) for(const dr of vb.doors || []){   // 출입구 위 차양
+    const m = new THREE.Mesh(new THREE.BoxGeometry(4.2*S, 0.28*S, 2.0*S), cm);
+    m.position.set(dr.x + dr.nx*1.0*S, 2.95*S, dr.z + dr.nz*1.0*S); m.rotation.y = Math.atan2(dr.nx, dr.nz); m.castShadow = true; scene.add(m); vDecor.push(m);
+  }
   for(const vb of vbs){
     const b = vb.b, ring = b.ring, ob = b.obb;
     if(b.roof!=='gable'){
