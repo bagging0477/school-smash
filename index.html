@@ -1390,6 +1390,7 @@ function photoPalette(list){
   for(const p of list){ if(!p.px) continue;
     for(let i=0;i<p.px.length;i+=4*3){
       const r = p.px[i], g = p.px[i+1], b = p.px[i+2], v = (r+g+b)/3, row = Math.floor(i/4/80);
+      if(row < 12 || row > 66) continue;                                // 위쪽 하늘·아래쪽 도로는 빼고 가운데(건물) 위주
       if(v < 35 || v > 245) continue;                                   // 너무 어둡거나 하얀 반사
       if(b > r + 18 && b >= g && (v > 120 || row < 28)) continue;       // 하늘
       if(g > r + 12 && g > b + 6) continue;                             // 나무·잔디
@@ -1413,6 +1414,50 @@ function photoPalette(list){
   const [r, g, b] = wall, hue = Math.atan2(Math.sqrt(3)*(g - b), 2*r - g - b)*180/Math.PI, lum = (r+g+b)/3;
   const mat = sat(wall) > 0.28 && hue > -10 && hue < 40 && lum > 60 && lum < 150 ? 'brick' : sat(wall) < 0.08 && lum < 170 ? 'concrete' : 'paint';
   return {wall:hex(wall), band:hex(band), base:hex(wall.map(v => v*0.72)), mat};
+}
+/* ---------- 위키백과·위키미디어 공용에서 학교 실제 사진 자동으로 찾기 (키 필요 없음) ---------- */
+async function wikiJSON(host, params){
+  const url = `https://${host}/w/api.php?format=json&origin=*&` + new URLSearchParams(params).toString();
+  const res = await withTimeout(fetch(url), 9000); if(!res.ok) throw new Error('위키 ' + res.status); return res.json();
+}
+const badImg = t => /logo|로고|교표|교기|emblem|symbol|심볼|상징|map|지도|위치|seal|badge|uniform|교복|\.svg|\.png|\.gif/i.test(t);
+function loadImg(url){
+  return new Promise((ok, no) => { const im = new Image(); im.crossOrigin = 'anonymous'; im.onload = () => ok(im); im.onerror = () => no(new Error('사진 로드 실패')); im.src = url; setTimeout(() => no(new Error('사진 시간 초과')), 9000); });
+}
+async function imgToPhoto(url){
+  const im = await loadImg(url);
+  const sm = document.createElement('canvas'); sm.width = sm.height = 80; const sg = sm.getContext('2d'); sg.drawImage(im, 0, 0, 80, 80);
+  const px = sg.getImageData(0, 0, 80, 80).data;   // 다른 사이트 사진이라 막히면 여기서 실패
+  const k = Math.min(1, 1000/Math.max(im.naturalWidth, im.naturalHeight)), c = document.createElement('canvas');
+  c.width = Math.round(im.naturalWidth*k); c.height = Math.round(im.naturalHeight*k); c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+  const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+  return {blob, b64:c.toDataURL('image/jpeg', 0.85).split(',')[1], px, src:url};
+}
+async function wikiPhotos(name, osm, geo){
+  const urls = [], seen = new Set(), add = (u, t) => { if(u && !seen.has(u) && !badImg(t||u)){ seen.add(u); urls.push(u); } };
+  const titles = [...new Set([osm && osm.schoolName, geo && geo.name, ...nameVariants(name)].filter(Boolean))];
+  // 1) 한국어 위키백과 문서 속 사진
+  for(const t of titles){
+    try {
+      const j = await wikiJSON('ko.wikipedia.org', {action:'query', redirects:1, titles:t, generator:'images', gimlimit:30, prop:'imageinfo', iiprop:'url|mime', iiurlwidth:900});
+      for(const p of Object.values((j.query && j.query.pages) || {})){ const ii = p.imageinfo && p.imageinfo[0]; if(ii && /jpeg/.test(ii.mime)) add(ii.thumburl || ii.url, p.title); }
+      if(urls.length) break;
+    } catch(e){}
+  }
+  // 2) 학교 근처에서 찍힌 위키미디어 공용 사진 (파일 이름에 학교 이름이 있는 것 먼저)
+  const c = osm && osm.center ? osm.center : geo;
+  if(c && urls.length < 4){
+    try {
+      const j = await wikiJSON('commons.wikimedia.org', {action:'query', generator:'geosearch', ggscoord:c.lat + '|' + c.lon, ggsradius:200, ggsnamespace:6, ggslimit:30, prop:'imageinfo|coordinates', iiprop:'url|mime', iiurlwidth:900});
+      const nm = normName((osm && osm.schoolName) || name).replace(/등학교|학교/g, '');
+      const pages = Object.values((j.query && j.query.pages) || {}).filter(p => p.imageinfo && /jpeg/.test(p.imageinfo[0].mime));
+      pages.sort((a, b) => (normName(b.title).includes(nm) ? 1 : 0) - (normName(a.title).includes(nm) ? 1 : 0));
+      for(const p of pages.slice(0, 6)) if(normName(p.title).includes(nm) || urls.length < 2) add(p.imageinfo[0].thumburl || p.imageinfo[0].url, p.title);
+    } catch(e){}
+  }
+  const out = [];
+  for(const u of urls.slice(0, 6)){ try { out.push(await imgToPhoto(u)); } catch(e){} }
+  return out;
 }
 function applyPhotoColors(s, pp){
   Object.assign(s.palette, {wall:pp.wall, band:pp.band, base:pp.base, mat:pp.mat});
@@ -1516,10 +1561,11 @@ async function askGemini(prompt, json, search, imgs){
   if(search){ try { return await call(true); } catch(e){ /* 검색 도구가 안 되면 검색 없이 */ } }
   return call(false);
 }
-async function design(name, key, osm, ref){
+async function design(name, key, osm, ref, imgs){
+  imgs = imgs || photos;
   const prov = store.get('prov','auto');
   const order = prov==='auto' ? ['claude','gemini'] : prov==='none' ? [] : [prov];
-  const errs = [], n = photos.length, useOSM = osm && osm.campus.length > 0;
+  const errs = [], n = imgs.length, useOSM = osm && osm.campus.length > 0;
   if(osm && !useOSM) errs.push('지도: 학교 안 건물 윤곽이 지도에 없어요');
   const osmText = useOSM ? osmSummary(osm, fieldCenter({fields:osm.fields})) : '';
   const refData = ref && ref.spec ? ref.spec.ref : null;
@@ -1528,16 +1574,16 @@ async function design(name, key, osm, ref){
     try {
       ETA.enter('research_' + p);
       step(0); prog(0.12, `${label}가 학교를 조사하는 중… ${n ? '(사진 ' + n + '장 분석) ' : ''}시간이 좀 걸려요`);
-      const research = await ask(P_RESEARCH(name, n, osmText), false, true, photos);
+      const research = await ask(P_RESEARCH(name, n, osmText), false, true, imgs);
       $('research').textContent = research.slice(0, 2000);
       if(useOSM){
         ETA.enter('assign_' + p); step(1); prog(0.26, `${label}가 지도 윤곽마다 건물 정보를 정하는 중…`);
-        const raw = parseJSON(await ask(P_ASSIGN(name, research, osmText, n, refData), true, false, photos));
+        const raw = parseJSON(await ask(P_ASSIGN(name, research, osmText, n, refData), true, false, imgs));
         step(2); prog(0.36, '지도 윤곽과 합치는 중…');
         return {spec:specFromOSM(osm, raw, name, key), by:p};
       }
       ETA.enter('assign_' + p); step(1); prog(0.26, `${label}가 배치도를 그리는 중…`);
-      const raw = parseJSON(await ask(P_LAYOUT(name, research, n, refData), true, false, photos));
+      const raw = parseJSON(await ask(P_LAYOUT(name, research, n, refData), true, false, imgs));
       step(2); prog(0.36, '배치도 정리 중…');
       return {spec:specFromRects(raw, name, key, osm), by:p};
     } catch(e){ errs.push(label + ': ' + e.message); }
@@ -1591,10 +1637,14 @@ async function makeSchool(name, force){
     const best = cur.versions[0];
     const osm = await loadOSM(geo); curOSM = osm;
     let s, by, errs;
-    if(best && !force){ s = best.spec; by = 'saved'; cur.idx = 0; ETA.rest(['build','env']); }
+    let imgs = photos, imgSrc = '첨부 사진';
+    if(!imgs.length){ prog(0.1, '위키백과에서 학교 실제 사진을 찾는 중…'); try { imgs = await wikiPhotos(name, osm, geo); imgSrc = '위키백과·위키미디어 사진'; } catch(e){ imgs = []; } }
+    const colorFromPhotos = sp => { if(!sp || sp.colorSource || !imgs.length) return; const pp = photoPalette(imgs); if(pp){ applyPhotoColors(sp, pp); sp.colorSource = 'photo'; (errs = errs || []).push(`색: ${imgSrc} ${imgs.length}장에서 뽑음`); } };
+    if(best && !force){ s = JSON.parse(JSON.stringify(best.spec)); by = 'saved'; cur.idx = 0; ETA.rest(['build','env']); colorFromPhotos(s); }
     else {
-      const r = await design(name, key, osm, best && best.count && best.sum/best.count >= 3.5 ? best : null); s = r.spec; by = r.by; errs = (mapErr ? [mapErr] : []).concat(r.errs || []);
-      if(s && photos.length && by!=='claude' && by!=='gemini'){ const pp = photoPalette(photos); if(pp){ applyPhotoColors(s, pp); errs.push('색: 첨부 사진에서 뽑음'); } }
+      const r = await design(name, key, osm, best && best.count && best.sum/best.count >= 3.5 ? best : null, imgs); s = r.spec; by = r.by; errs = (mapErr ? [mapErr] : []).concat(r.errs || []);
+      if(by!=='claude' && by!=='gemini') colorFromPhotos(s); else if(s && imgs.length) s.colorSource = 'ai';
+      if(!imgs.length) errs.push('색: 실제 사진을 못 찾아서 추측한 색이에요');
       if(!s){
         $('load').classList.remove('show'); ETA.stop();
         $('st').textContent = '학교를 지을 수 없어요. 실제 지도와 AI를 둘 다 쓸 수 없었어요 — ' + errs.join(' / ') + '. GitHub Pages 버전에서 열거나, AI 설정에 Gemini 키를 넣어 주세요.';
@@ -1909,7 +1959,7 @@ function buildDecor(s){
       if(!best || L*(f+1.2) > best.L*(best.f+1.2)) best = {a, q, L, nx:nx2, nz:nz2, mx, mz, f}; }
     if(!best) continue;
     const yaw = Math.atan2(best.nx, best.nz), lw = Math.min(best.L*0.45, 30*S);
-    const sign = new THREE.Mesh(new THREE.PlaneGeometry(lw, 2.2*S), new THREE.MeshStandardMaterial({map:signTex(s.sign, b.pal.band, '#ffffff', 1024, 96), roughness:.6}));
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(lw, 2.2*S), new THREE.MeshStandardMaterial({map:signTex(s.sign, b.pal.band, (() => { const n = parseInt(b.pal.band.slice(1), 16); return ((n>>16&255)*0.3 + (n>>8&255)*0.59 + (n&255)*0.11) > 150 ? '#2b2b2b' : '#ffffff'; })(), 1024, 96), roughness:.6}));
     const so = 0.05 + 0.15*S + 0.04; sign.position.set(best.mx + best.nx*so, vb.H + 1.3*S, best.mz + best.nz*so); sign.rotation.y = yaw; scene.add(sign); vDecor.push(sign);
     const back = new THREE.Mesh(new THREE.BoxGeometry(lw, 2.2*S, 0.3*S), new THREE.MeshStandardMaterial({color:C(b.pal.band)})); back.position.set(best.mx + best.nx*0.05, vb.H + 1.3*S, best.mz + best.nz*0.05); back.rotation.y = yaw; back.castShadow = true; scene.add(back); vDecor.push(back);
     if(s.features.clock && b.floors > 1){ const ux = (best.q[0]-best.a[0])/best.L, uz = (best.q[1]-best.a[1])/best.L, off = Math.min(lw/2 + 4*S, best.L/2 - 3*S);
